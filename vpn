@@ -1,0 +1,58 @@
+#!/bin/bash
+
+#  vpn		By: Don! Briggs		<DonBriggsWork@gmail.com>
+#
+#  Manage the Nord VPN. I it is not installed. This scrip will attempt to
+#  easily manage Nord VPN installation and status.
+#
+
+clear
+printf "   NordVPN Control\n"
+printf "========================================================\n"
+
+# check for root access
+SUDO=
+if [ "$(id -u)" -ne 0 ]; then
+    SUDO=$(command -v sudo 2> /dev/null)
+
+    if [ ! -x "$SUDO" ]; then
+        printf "  - ERROR: Run this script as root\n\n"
+        exit 1
+    fi
+fi
+
+# Check for/Install NordVPN
+if ! which nordvpn > /dev/null; then
+    printf "  - Nordvpn executable not found\n"
+    printf "  - Attempting to download and install\n"
+    sh <(wget -qO - https://downloads.nordcdn.com/apps/linux/install.sh)
+    sudo usermod -aG nordvpn "$USER"
+    printf "  User permissions updated. Re-login, and rerun this script\n"
+    exit 1
+fi
+
+# get current status of VPN connection
+status=$(nordvpn status | cut -f 6 -d ' ')
+printf "  - Status: %s\n" "$status"
+
+if [[ "$status" == "Disconnected"* ]]; then
+    printf "  - Bringing VPN up\n"
+    nordvpn set technology nordlynx > /dev/null
+    nordvpn set firewall enabled > /dev/null
+    nordvpn set killswitch enabled > /dev/null
+    nordvpn set notify enabled > /dev/null
+    nordvpn set ipv6 disabled > /dev/null
+    #nordvpn settings
+    nordvpn connect
+else
+    printf "  - Bringing VPN down\n"
+    #nordvpn set technology nordlynx > /dev/null
+    #nordvpn set firewall enabled > /dev/null
+    nordvpn set killswitch disabled > /dev/null
+    #nordvpn set notify enabled > /dev/null
+    #nordvpn set ipv6 disabled > /dev/null
+    #nordvpn settings
+    nordvpn disconnect
+fi
+
+    nordvpn status

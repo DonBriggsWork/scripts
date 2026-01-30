@@ -1,0 +1,94 @@
+#!/bin/bash
+
+# This script requires curl and jq (a lightweight and flexible command-line JSON processor) to be installed.
+#TODO: Write code to check that AWS-CLI is installed.
+#TODO: Write code to check that Curl is installed
+#TODO: Write code to check that jq is installed
+
+# # GoDaddy API Info
+api_key="9Q7m8oF4zdr_MPGQy81mMKbWjrsuj25DjB"
+api_secret="7wF8VmpBr9UzMLKA4iJrb8"
+domain="donbriggs.ninja"
+# record_name="www"
+# new_ip="NEW_IP_ADDRESS"
+
+# Function to get the public IP address of an instance
+get_instance_public_ip() {
+    local instance_name="$1"
+    
+    # Describe the instance and extract public IP address
+    public_ip=$(aws ec2 describe-instances \
+        --filters "Name=tag:Name,Values=$instance_name" \
+        --query 'Reservations[0].Instances[0].PublicIpAddress' \
+        --output text)
+
+    echo "$public_ip"
+}
+
+# Function to start an instance by name
+start_instance() {
+    local instance_name="$1"
+
+    # Start the instance
+    aws ec2 start-instances --instance-ids $(aws ec2 describe-instances \
+        --filters "Name=tag:Name,Values=$instance_name" \
+        --query 'Reservations[0].Instances[0].InstanceId' \
+        --output text)
+
+    # Wait for the instance to be running
+    aws ec2 wait instance-running --filters "Name=tag:Name,Values=$instance_name"
+
+    # Wait for the public IP address to be assigned
+    aws ec2 wait instance-status-ok --instance-ids $(aws ec2 describe-instances \
+        --filters "Name=tag:Name,Values=$instance_name" \
+        --query 'Reservations[0].Instances[0].InstanceId' \
+        --output text)
+}
+
+# Check if instance name is provided as a parameter
+if [ -z "$1" ]; then
+    echo "Usage: $0 <instance_name>"
+    exit 1
+fi
+
+instance_name="$1"
+
+# Get the public IP address of the instance
+public_ip=$(get_instance_public_ip "$instance_name")
+
+if [ -z "$public_ip" ]; then
+    # If the instance is not running, start it
+    start_instance "$instance_name"
+    # Get the public IP address again after starting the instance
+    public_ip=$(get_instance_public_ip "$instance_name")
+fi
+
+echo "Public IP address of $instance_name: $public_ip"
+
+
+
+
+# # Get GoDaddy authorization token
+# auth_token=$(curl -s -X POST \
+#     -H "Authorization: sso-key $api_key:$api_secret" \
+#     -H "Content-Type: application/json" \
+#     https://api.godaddy.com/v1/oauth/token | jq -r '.access_token')
+
+# # Get existing A record IP
+# existing_ip=$(curl -s -X GET \
+#     -H "Authorization: sso-key $api_key:$api_secret" \
+#     -H "Content-Type: application/json" \
+#     "https://api.godaddy.com/v1/domains/$domain/records/A/$record_name" | jq -r '.[0].data')
+
+# # Update A record with new IP
+# if [ "$existing_ip" != "$new_ip" ]; then
+#     curl -s -X PUT \
+#         -H "Authorization: sso-key $api_key:$api_secret" \
+#         -H "Content-Type: application/json" \
+#         -d "[{\"data\":\"$new_ip\"}]" \
+#         "https://api.godaddy.com/v1/domains/$domain/records/A/$record_name" > /dev/null
+
+#     echo "A record updated: $record_name.$domain -> $new_ip"
+# else
+#     echo "A record is already up to date: $record_name.$domain -> $existing_ip"
+# fi

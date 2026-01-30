@@ -1,0 +1,221 @@
+#!/bin/bash
+
+# --- Configuration & Styling ---
+GEMINI_API_KEY_NAME="GEMINI_API_KEY" # Use the explicit name for clarity
+REQUIRED_NODE_VERSION="20"
+GREEN='\033[0;32m'
+RED='\033[0;31m'
+YELLOW='\033[0;33m'
+BLUE='\033[0;34m'
+NC='\033[0m' # No Color
+
+# --- Utility Functions ---
+
+function pause() {
+    read -rp "Press [Enter] to continue..."
+}
+
+# Function to reload the shell environment (critical after installation)
+function reload_shell() {
+    echo -e "${BLUE}Attempting to reload shell profile to update PATH...${NC}"
+    # Source common profile files for the current user environment
+    if [ -f "$HOME/.bashrc" ]; then
+        source "$HOME/.bashrc"
+        echo -e "${GREEN}Sourced ~/.bashrc.${NC}"
+    elif [ -f "$HOME/.zshrc" ]; then
+        source "$HOME/.zshrc"
+        echo -e "${GREEN}Sourced ~/.zshrc.${NC}"
+    elif [ -f "$HOME/.profile" ]; then
+        source "$HOME/.profile"
+        echo -e "${GREEN}Sourced ~/.profile.${NC}"
+    else
+        echo -e "${RED}Could not find a standard shell profile to source. You may need to restart your terminal.${NC}"
+        return 1
+    fi
+    return 0
+}
+
+# --- Core Check Functions ---
+
+# Function to check for Node.js (and the correct version)
+function check_node() {
+    echo -e "${YELLOW}--- 1. Checking for Node.js Version ${REQUIRED_NODE_VERSION}+ ---${NC}"
+    if command -v node &>/dev/null; then
+        NODE_VERSION_FULL=$(node -v)
+        # Extract major version number (e.g., v20.x.x -> 20)
+        NODE_MAJOR_VERSION=$(echo "$NODE_VERSION_FULL" | sed 's/v//' | cut -d'.' -f1)
+
+        if [[ "$NODE_MAJOR_VERSION" -ge "$REQUIRED_NODE_VERSION" ]]; then
+            echo -e "${GREEN}✅ Node.js is installed (${NODE_VERSION_FULL}). Version ${REQUIRED_NODE_VERSION}+ met.${NC}"
+            return 0
+        else
+            echo -e "${RED}❌ Node.js is installed (${NODE_VERSION_FULL}), but version ${REQUIRED_NODE_VERSION}.0.0 or higher is required.${NC}"
+            return 1
+        fi
+    else
+        echo -e "${RED}❌ Node.js is NOT installed.${NC}"
+        return 1
+    fi
+}
+
+# Function to check for CLASP
+function check_clasp() {
+    echo -e "${YELLOW}--- 2. Checking for CLASP (Apps Script CLI) ---${NC}"
+    if command -v clasp &>/dev/null; then
+        CLASP_VERSION=$(clasp -v 2>/dev/null)
+        echo -e "${GREEN}✅ CLASP is installed (${CLASP_VERSION}).${NC}"
+        return 0
+    else
+        echo -e "${RED}❌ CLASP is NOT installed.${NC}"
+        return 1
+    fi
+}
+
+# --- Installation Functions ---
+
+# Function to install/upgrade Node.js
+function install_node() {
+    echo ""
+    read -rp "Would you like to attempt automatic installation of Node.js v${REQUIRED_NODE_VERSION}? (y/n): " AUTO_INSTALL
+    if [[ "$AUTO_INSTALL" != "y" ]]; then
+        echo -e "${YELLOW}Installation skipped.${NC}"
+        return 1
+    fi
+
+    if command -v brew &>/dev/null; then
+        echo -e "${YELLOW}Attempting installation/upgrade via Homebrew...${NC}"
+        if brew install node || brew upgrade node; then
+            echo -e "${GREEN}✅ Node.js installed/upgraded successfully via Homebrew.${NC}"
+            return 0
+        else
+            echo -e "${RED}❌ Node.js installation FAILED via Homebrew.${NC}"
+            return 1
+        fi
+    elif command -v apt-get &>/dev/null; then
+        echo -e "${YELLOW}Attempting installation of Node.js v${REQUIRED_NODE_VERSION} via NodeSource (relies on root permissions)...${NC}"
+        
+        # 1. Add Nodesource repository (must be done as root, which the script is now)
+        if curl -fsSL "https://deb.nodesource.com/setup_${REQUIRED_NODE_VERSION}.x" | bash -; then
+            echo -e "${BLUE}NodeSource repository added. Installing Node.js v${REQUIRED_NODE_VERSION}...${NC}"
+            
+            # 2. Install Node.js
+            if apt-get install -y nodejs; then
+                echo -e "${GREEN}✅ Node.js v${REQUIRED_NODE_VERSION} installed successfully via apt-get.${NC}"
+                return 0
+            else
+                echo -e "${RED}❌ Node.js installation FAILED via apt-get after repository setup.${NC}"
+                return 1
+            fi
+        else
+            echo -e "${RED}❌ Failed to add NodeSource repository.${NC}"
+            return 1
+        fi
+    else
+        echo -e "${RED}Could not find 'brew' or 'apt-get'. Cannot attempt automatic installation.${NC}"
+        return 1
+    fi
+}
+
+# Function to install CLASP
+function install_clasp() {
+    echo ""
+    read -rp "Would you like to attempt automatic installation of CLASP? (y/n): " AUTO_INSTALL
+    if [[ "$AUTO_INSTALL" != "y" ]]; then
+        echo -e "${YELLOW}Installation skipped.${NC}"
+        return 1
+    fi
+
+    echo -e "${YELLOW}Attempting installation of CLASP via npm (relies on global write permissions)...${NC}"
+    # Use the current user's npm or the root npm if running as sudo.
+    if npm install -g @google/clasp; then
+        echo -e "${GREEN}✅ CLASP installed successfully.${NC}"
+        return 0
+    else
+        echo -e "${RED}❌ CLASP installation FAILED via npm. Ensure Node v${REQUIRED_NODE_VERSION}+ is active and in PATH.${NC}"
+        return 1
+    fi
+}
+
+
+# --- Main Script Execution ---
+
+# Ensure initial environment variables are preserved if a sudo restart is needed
+if [[ $EUID -ne 0 ]]; then
+    echo -e "${YELLOW}🚨 This script may need root privileges for package installation.${NC}"
+    read -rp "Do you want to run this script using 'sudo' (preserving environment) now? (y/n): " RUN_SUDO
+    
+    if [[ "$RUN_SUDO" =~ ^[Yy]$ ]]; then
+        echo -e "${BLUE}Restarting script with 'sudo -E' to preserve the environment variables...${NC}"
+        # FIX 1: Use 'sudo -E' to ensure $GEMINI_API_KEY is preserved.
+        exec sudo -E "$0" "$@"
+    else
+        echo -e "${YELLOW}Continuing without 'sudo'. Installation steps will likely fail.${NC}"
+    fi
+fi
+
+# 1. Check/Install Node.js (Highest Priority Dependency)
+check_node
+NODE_CHECK_STATUS=$?
+
+if [ $NODE_CHECK_STATUS -ne 0 ]; then
+    install_node
+    # CRITICAL STEP: Reload shell to ensure newly installed Node/NPM is in the PATH
+    reload_shell
+    check_node
+    NODE_CHECK_STATUS=$?
+    
+    if [ $NODE_CHECK_STATUS -ne 0 ]; then
+        echo ""
+        echo -e "${RED}Node.js installation failure details:${NC}"
+        echo "The automatic installation failed or did not meet v${REQUIRED_NODE_VERSION}+ requirement. Please install Node.js manually."
+        echo -e "${YELLOW}Suggested manual fix commands (requires sudo for apt):${NC}"
+        echo -e "  Debian/Ubuntu: ${RED}curl -fsSL https://deb.nodesource.com/setup_${REQUIRED_NODE_VERSION}.x | sudo -E bash - && sudo apt-get install -y nodejs${NC}"
+        pause
+        exit 1 # Exit since core prerequisite failed
+    fi
+fi
+
+echo ""
+# 2. Check/Install CLASP (Dependency on Node/NPM)
+check_clasp
+CLASP_CHECK_STATUS=$?
+
+if [ $CLASP_CHECK_STATUS -ne 0 ]; then
+    install_clasp
+    # CRITICAL STEP: Reload shell again to ensure newly installed CLASP is in the PATH
+    reload_shell
+    check_clasp
+    CLASP_CHECK_STATUS=$?
+
+    if [ $CLASP_CHECK_STATUS -ne 0 ]; then
+        echo ""
+        echo -e "${RED}CLASP installation failure details:${NC}"
+        echo "The automatic installation failed. Please install CLASP manually using npm."
+        echo -e "${YELLOW}Suggested manual fix command:${NC}"
+        echo -e "  Global Install: ${RED}sudo ${NC}${GREEN}npm install -g @google/clasp${NC}"
+        pause
+        exit 1 # Exit since a critical prerequisite failed
+    fi
+fi
+
+echo ""
+# 3. Gemini API Key Configuration Validation (Lowest Priority, relies on environment being stable)
+echo -e "${YELLOW}--- 3. ${GEMINI_API_KEY_NAME} Configuration Validation ---${NC}"
+
+# This check is now robust because the script restarted with sudo -E
+if [ -z "$GEMINI_API_KEY" ]; then 
+    echo -e "${RED}❌ Environment variable ${GEMINI_API_KEY_NAME} is NOT set.${NC}"
+    echo "This is required for Gemini functionality. Please set it in your environment."
+    echo ""
+    echo -e "${YELLOW}Suggested manual fix commands:${NC}"
+    echo -e "  Linux/macOS: ${GREEN}export ${GEMINI_API_KEY_NAME}=\"YOUR_API_KEY_HERE\"${NC}"
+    echo -e "  (Rerun the script from your regular user shell after exporting the key.)"
+    pause
+    exit 1 # Exit since the primary configuration is missing
+else
+    echo -e "${GREEN}✅ Environment variable ${GEMINI_API_KEY_NAME} is set.${NC}"
+fi
+
+echo ""
+echo -e "${GREEN}--- Setup Complete! System is configured. ---${NC}"
+echo "You can now run 'clasp login' (as your regular user) to connect to Google Apps Script."

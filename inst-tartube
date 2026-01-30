@@ -1,0 +1,59 @@
+#!/bin/bash
+# -------------------------------------------------------------------------
+# Script Name: inst-tartube
+# Description: Installs Tartube, yt-dlp, FFmpeg, and dependencies on Ubuntu 24.04.
+# Generation Date: 2026-01-04
+# -------------------------------------------------------------------------
+
+# Check if script is run as root (EUID 0 refers to the root user)
+if [ "$EUID" -ne 0 ]; then
+    echo "This script requires sudo privileges. Rerunning with sudo..."
+    sudo "$0" "$@"
+    exit $?
+fi
+
+# JDOC: Function to verify the success of the previous command.
+# @param $1 The description of the operation.
+verify_step() {
+    if [ $? -eq 0 ]; then
+        echo "[PASS] $1 completed successfully."
+    else
+        echo "[FAIL] $1 failed."
+        read -p "Would you like to continue anyway? (y/n): " choice
+        case "$choice" in 
+            y|Y ) echo "Continuing...";;
+            * ) echo "Exiting."; exit 1;;
+        esac
+    fi
+}
+
+echo "Starting Tartube installation for Ubuntu 24.04..."
+
+# 1. Update package lists
+apt update
+verify_step "System package update"
+
+# 2. Install core dependencies (Python, GTK, FFmpeg)
+apt install -y python3 python3-pip python3-gi python3-requests \
+    gir1.2-gtk-3.0 ffmpeg libcanberra-gtk-module
+verify_step "Dependency installation"
+
+# 3. Install/Update yt-dlp (Recommended downloader)
+# Using pip to ensure the latest version, as apt versions are often outdated.
+pip3 install -U yt-dlp --break-system-packages
+verify_step "yt-dlp installation"
+
+# 4. Install Tartube via PyPI
+pip3 install tartube --break-system-packages
+verify_step "Tartube installation"
+
+# 5. Add local bin to PATH if not present
+if [[ ":$PATH:" != *":$HOME/.local/bin:"* ]]; then
+    echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
+    echo "[INFO] Added ~/.local/bin to PATH. Please run 'source ~/.bashrc' after the script finishes."
+fi
+
+echo "-------------------------------------------------------"
+echo "Installation complete! You can start Tartube by typing: tartube"
+echo "Note: On first run, go to Edit > System Preferences > Downloaders"
+echo "and ensure the path points to yt-dlp."

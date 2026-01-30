@@ -1,0 +1,11 @@
+#!/bin/bash
+
+# apt-upgrade
+# By: Don! Briggs <donbriggswork@gmail.com>
+
+# Update apt indexes, upgrade installed packages
+# to latest version, and clean up
+
+printf "\n  Updating/Upgrading\n"
+printf "=================================================================\n"
+sudo apt update -y && sudo apt upgrade -y

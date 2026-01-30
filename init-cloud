@@ -1,0 +1,98 @@
+#!/bin/bash
+
+# ==============================================================================
+# /**
+#  * @file generate_al2023_seed.sh
+#  * @description Automates the creation of cloud-init configurations and 
+#  * seed ISO images for Amazon Linux 2023 VM deployment on KVM/QEMU.
+#  * @platform Ubuntu 24.04 (Noble Numbat)
+#  * @hardware Optimized for AMD-based Lenovo IdeaPad Slim 3
+#  */
+# ==============================================================================
+
+# --- Sudo Privilege Escalation & EUID Check ---
+# $EUID refers to the Effective User ID. A value of 0 indicates root privileges.
+if [[ $EUID -ne 0 ]]; then
+    echo "This script requires sudo privileges. Rerunning with elevation..."
+    exec sudo "$0" "$@"
+fi
+
+# --- Helper Functions ---
+
+# /**
+#  * @function verify_step
+#  * @description Checks exit status of the previous command and handles errors.
+#  * @param {string} $1 - Description of the operation.
+#  * @param {number} $2 - Exit status code ($?).
+#  */
+verify_step() {
+    if [[ $2 -eq 0 ]]; then
+        echo -e "[\e[32m PASS \e[0m] $1"
+    else
+        echo -e "[\e[31m FAIL \e[0m] $1"
+        read -p "A failure occurred. Continue anyway? (y/n): " choice
+        case "$choice" in 
+            y|Y ) echo "Continuing execution..." ;;
+            * ) echo "Execution aborted by user."; exit 1 ;;
+        esac
+    fi
+}
+
+# --- Main Logic ---
+
+# 1. Install Dependencies
+# cloud-image-utils provides 'cloud-localds', whois provides 'mkpasswd'
+echo "Installing seed generation dependencies..."
+apt-get update -qq && apt-get install -y cloud-image-utils whois > /dev/null 2>&1
+verify_step "Dependency installation (cloud-image-utils, whois)" $?
+
+# 2. Collect Configuration Data
+read -p "Enter VM Hostname [al2023-vm]: " VM_HOST
+VM_HOST=${VM_HOST:-al2023-vm}
+
+read -p "Enter VM Username [ec2-user]: " VM_USER
+VM_USER=${VM_USER:-ec2-user}
+
+read -s -p "Enter Password for $VM_USER: " VM_PASS
+echo "" # New line after secret input
+HASHED_PASS=$(mkpasswd -m sha512crypt "$VM_PASS")
+verify_step "Password hashing" $?
+
+# 3. Create meta-data
+echo "Generating meta-data..."
+cat <<EOF > meta-data
+local-hostname: $VM_HOST
+EOF
+verify_step "meta-data file creation" $?
+
+# 4. Create user-data
+# AL2023 uses cloud-init version 22.x or higher
+echo "Generating user-data..."
+cat <<EOF > user-data
+#cloud-config
+users:
+  - name: $VM_USER
+    groups: wheel
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    lock_passwd: false
+    passwd: $HASHED_PASS
+ssh_pwauth: true
+chpasswd:
+  expire: false
+package_update: true
+package_upgrade: true
+EOF
+verify_step "user-data file creation" $?
+
+# 5. Generate seed.iso
+# This command converts the yaml files into a VFAT/ISO9660 image
+echo "Compiling seed.iso..."
+cloud-localds seed.iso user-data meta-data
+verify_step "ISO generation (seed.iso)" $?
+
+# 6. Cleanup or Final Instructions
+echo "----------------------------------------------------------------"
+echo "Seed Image Details:"
+ls -lh seed.iso
+echo "----------------------------------------------------------------"
+echo "SUCCESS: seed.iso is ready for use in your AL2023 deployment."

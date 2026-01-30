@@ -1,0 +1,46 @@
+#!/bin/bash
+
+# aws-inst_cli
+# ################################################################
+# By: Don! Briggs <donbriggswork@gmail.com>            2023-12-03
+#
+# Install Don! AWS Command Line interface on Ubuntu
+
+
+clear
+printf "     Install AWS CLI\n"
+printf "=============================================================\n"
+
+# Check if AWS CLI is installed
+if ! command -v aws &> /dev/null; then
+    printf "  * AWS CLI is not installed. Installing...\n"
+
+    # Check if the system package manager is available
+    if command -v apt-get &> /dev/null; then
+        # For Debian/Ubuntu
+        sudo apt-get update
+        sudo apt-get install -y awscli
+    elif command -v yum &> /dev/null; then
+        # For CentOS/RHEL
+        sudo yum install -y aws-cli
+    else
+        echo "Unsupported package manager. Please install AWS CLI manually."
+        exit 1
+    fi
+
+    # Check if installation was successful
+    if [ $? -eq 0 ]; then
+        echo "AWS CLI has been installed successfully."
+    else
+        echo "Failed to install AWS CLI. Please install it manually."
+        exit 1
+    fi
+fi
+
+# printf "  * Removing previous version\n"
+# sudo apt remove -y awscli > /dev/null
+# printf "  * Downloading current version\n"
+# cd "$HOME/Downloads" || printf "ERROR: Could not switch to Downloads dir\n" && exit 1;
+# curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip" > /dev/null
+# unzip awscliv2.zip
+# sudo ./aws/install

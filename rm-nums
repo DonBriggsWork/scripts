@@ -1,0 +1,44 @@
+#!/bin/bash
+
+# Remove all non-standard characters from the beginning
+# filenames in the user's Music directory recursively.
+
+# Specify the directory path
+directory_path="/home/dbriggs/Music"
+
+# Go to the specified directory
+cd "$directory_path" || exit
+
+# Recursive function to process files
+process_files() {
+    local current_directory="$1"
+
+    # Loop through files and directories
+    for item in "$current_directory"/*; do
+        if [ -f "$item" ]; then
+            # Process only files
+            process_file "$item"
+        elif [ -d "$item" ]; then
+            # Recursively process subdirectories
+            process_files "$item"
+        fi
+    done
+}
+
+# Function to process individual files
+process_file() {
+    local file="$1"
+    local filename=$(basename "$file")
+
+    # Remove non-alphabetic characters from the beginning of the file
+    new_filename=$(echo "$filename" | sed 's/^[^a-zA-Z]*//')
+
+    # Rename the file if there are changes
+    if [ "$filename" != "$new_filename" ]; then
+        mv "$file" "$(dirname "$file")/$new_filename"
+        echo "Renamed: $filename -> $new_filename"
+    fi
+}
+
+# Start processing files in the specified directory
+process_files "$directory_path"

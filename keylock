@@ -1,0 +1,57 @@
+#!/bin/bash
+
+# This script will grab keys from the user's home and  Downloads 
+# directories, put them into the ~/.ssh directory, and change 
+# their permissions to 400.
+
+# $HOME/.ssh folder should have permission 700.
+# config and private/secret key files id_rsa_XXX should have 600.
+# known_hosts and public/shared key files id_rsa_XXX.public should have 644.
+
+sshDir="$USER/.ssh"
+backupDir="$sshDir/backup"
+
+sudo clear
+printf "          Locking down SSH keys\n"
+printf "==========================================\n"
+
+if [ ! -d "$sshDir" ]; then
+  mkdir -p "$sshDir"
+  printf "  - Created directory: ""$sshDir""\n"
+fi
+
+if [ ! -d "$backupDir" ]; then
+  mkdir -p "$backupDir"
+  printf "  - Created directory: ""$backupDir""\n"
+fi
+
+
+# Copy SSH key files to the destination directory without overwriting any backup files
+shopt -s nullglob
+for key_file in *.{pub,ppk,key,pem,rsa}; do
+    if [ -f "$key_file" ]; then
+        # Check if the file already exists in the destination
+        if [ ! -e "$destination_directory/$key_file" ]; then
+            sudo cp "$key_file" "$destination_directory/"
+        else
+            echo "Skipped $key_file (already exists in $destination_directory/)"
+        fi
+    fi
+done
+
+#TODO: add code to also copy files from the ~/Download directory in the same manner.
+
+printf "  - Moving SSH keys to ""$HOME/.ssh and locking down\n"
+KEYS=$(find "$HOME/Downloads/" -name "*.rsa" -or -name "*.pem" -or -name "*.pub")
+for key in $KEYS
+do
+    printf "  Moving: $key\n"    
+    sudo mv $key $HOME/.ssh/
+done
+sudo chown $USER:$USER $HOME/.ssh/*
+sudo chmod 0400 $HOME/.ssh/*
+
+if [ - "$sshDir" ]; then
+  mkdir -p "$sshDir"
+  printf "  - Created directory: ""$sshDir""\a"
+fi

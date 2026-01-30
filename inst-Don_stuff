@@ -1,0 +1,240 @@
+#!/bin/bash
+# shellcheck disable=SC1090
+
+# init-Don
+#
+# Initialize a newly created Xubuntu workstation. Load packages and
+# configurations required by Don!
+#
+
+
+
+function instPkg {
+        trap 'echo oh, I am slain; exit' INT
+        #  sudo DEBIAN_FRONTEND=noninteractive apt-get install ubuntu-gnome-desktop
+        local instCmd="sudo DEBIAN_FRONTEND=noninteractive ""$pkgMgr"" install -y ""$1"
+        printf "    - Installing: $1  "
+        if eval "$instCmd" &> /dev/null; then
+        # if eval "$instCmd"; then
+            printf "[SUCCESS]\n"
+        else
+            printf "[ERROR]\n"
+            exit 99
+        fi
+}
+
+declare pkgMgr=""
+
+
+# --- Begin Main ---
+
+clear
+printf "                 Initializing Don! Workstation\n"
+printf "===============================================================\n"
+
+
+if [ "$EUID" -ne 0 ]; then
+        # Script was not invoked with sudo. Rerun with sudo
+        exec sudo "$0" "$@"
+else
+    if [ -n "$SUDO_USER" ]; then
+        # Load login users environment variables
+        source "/home/$SUDO_USER/.bashrc" 2>/dev/null
+    fi
+fi
+
+# Install Nala Package manager, if not installed
+if ! command -v nala &> /dev/null; then
+    printf "  - Installing Nala Package (1 mins):       "
+    if instPkg nala &> /dev/null; then
+        printf "[SUCCESS]\n"
+    else
+        printf "[WARNING]\n"
+    fi
+else
+    printf "  - Nala package manager installed\n"
+fi
+
+# Select package manager to use for remainder of script
+if command -v nala &> /dev/null; then
+    printf "  - Switching to Nala package manager\n"
+    pkgMgr="nala"
+else
+    printf "  - Using apt package manager\n"
+    pkgMgr="nala"
+fi
+
+# Add all PPA Repositories that will be used throughout the script
+printf "  - Adding Repositories (1 mins):               "
+sudo add-apt-repository -y universe  &> /dev/null
+sudo add-apt-repository ppa:mozillateam/ppa
+sudo add-apt-repository ppa:danielrichter2007/grub-customizer
+printf "\n"
+
+printf "  - Updating APT indexes (3 mins):              "
+if [ "$pkgMgr" == "nala" ]; then
+    if sudo nala update &> /dev/null; then
+        printf "[SUCCESS]\n"
+    else
+        printf "[ERROR  ]\n"
+        exit 09
+    fi
+else
+    if sudo apt update -y &> /dev/null; then
+        printf "[SUCCESS]\n"
+    else
+        printf "[ERROR  ]\n"
+        exit 10
+    fi
+fi
+
+printf "  - Removing Snap Packages (1 mins):            "
+sudo snap remove thunderbird
+sudo apt purge thunderbird
+sudo snap remove firefox
+sudo apt purge firefox
+txtFile="/etc/apt/preferences.d/firefox-no-snap"
+sudo echo "Package: firefox*" >> txtFile
+sudo echo "Pin: release o=Ubuntu*" >> txtFile
+sudo echo "Pin-Priority: -1" >> txtFile
+
+printf "  - removing snap support (1 mins):             "
+# Remove all installed snap packages
+snap list --all | awk '/^[^ ]+ [^ ]+/ {print $1, $3}' |
+while read snapname revision; do
+    sudo snap remove "$snapname" --revision="$revision"
+done
+
+# Remove Snap mounts
+{
+    for unit in $(systemctl list-units | grep snap | awk '{print $1}'); do
+	printf "Unit: $    - unit \n"
+        sudo systemctl disable $unit
+    done
+} > /dev/null 2>&1 && echo "Success: All snap systemd units disabled" || echo "Error: Failed to disable snap systemd units"
+
+
+cd ~/snap
+sudo rm -rf ~/snap
+
+
+printf "  - Upgrading Installed Packages (11 mins):     "
+if [ "$pkgMgr" == "nala" ]; then
+    if sudo nala upgrade -y --full --fix-broken --autoremove --install-recommends &> /dev/null; then
+        printf "[SUCCESS]\n"
+    else
+        printf "[ERROR  ]\n"
+        exit 11
+    fi
+else
+    echo "APT-GET"
+    if sudo apt upgrade --full &> /dev/null; then
+        printf "[SUCCESS]\n"
+    else
+        printf "[ERROR  ]\n"
+        exit 12
+    fi
+fi
+
+
+
+
+printf "\n  - Installing Linux Utils\n"
+instPkg synaptic
+instPkg gparted
+instPkg gpart
+instPkg tasksel
+instPkg wget
+instPkg curl
+instPkg keychain
+instPkg git
+instPkg neofetch
+instPkg tldr
+
+printf "\n  - Installing Gnome-ish Stuff\n"
+instPkg gnome-disk-utility
+instPkg blackbird-gtk-theme
+instPkg gnome-tweaks
+instPkg nautilus-dropbox
+instPkg gnome-tweaks
+instPkg gnome-shell-extensions
+instPkg dconf-editor
+instPkg gnome-weather
+instPkg kupfer
+
+printf "\n  - Installing Various Applications\n"
+instPkg bleachbit
+instPkg dirmngr
+instPkg gnupg apt-transport-https
+instPkg ca-certificates
+instPkg software-properties-common
+instPkg qbittorrent
+instPkg firefox
+
+printf "\n  - Installing Techie Stuff\n"
+# sudo add-apt-repository ppa:danielrichter2007/grub-customizer
+# sudo apt update
+# sudo apt install grub-customizer
+
+# sudo apt install virtualbox
+
+printf "\n  - Installing Media Applications\n"
+instPkg ffmpeg
+instPkg yt-dlp
+instPkg vlc
+
+# if
+#   ! [ -f "$scriptDir"/bash_aliases ];
+# then
+#   printf "    - bash_aliases File does not exist [Skipping]\n"
+# else
+#   printf "    - Installing 'bash_aliases' file: "
+#   cp bash_aliases ~/.bash_aliases
+#   printf " [Success]\n"
+# fi
+
+# if
+#   ! [ -f "$scriptDir"/profile ];
+# then
+#   printf "    - profile File does not exist [Skipping]\n"
+# else
+#   printf "    - Installing 'profile' file: "
+#   mv "$HOME/.profile" "$HOME/.profile.bak"
+#   mv profile ~/.profile
+#   source "$HOME/.profile"
+#   printf " [Success]\n"
+# fi
+
+
+
+
+
+
+
+#printf "  - Installing Power/Hibernate Utils\n"
+#instPkg pm-utils hibernate
+#instPkg pm-hibernate
+#instPkg pm-utils
+#instPkg pm-hibernate
+
+# Install Github CLI
+# printf "  - Installing GIThub CLI\n"
+# type -p curl >/dev/null || (sudo apt update && sudo apt install curl -y)
+# curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg \
+# && sudo chmod go+r /usr/share/keyrings/githubcli-archive-keyring.gpg \
+# && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list > /dev/null \
+# && sudo apt update \
+# && sudo apt install gh -y
+
+# # Install AWS CLI
+# printf "  - Installing AWS CLI\n"
+# sudo apt remove -y awscli > /dev/null
+# cd "$HOME/Downloads" || printf "ERROR: Could not switch to Download directory\n" && exit 10
+# curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip" > /dev/null
+# unzip awscliv2.zip
+# sudo ./aws/install
+
+# # Enable minimize on click
+# gsettings set org.gnome.shell.extensions.dash-to-dock click-action 'minimize'
+
+

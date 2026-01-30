@@ -1,0 +1,89 @@
+#!/bin/bash
+
+# ==============================================================================
+# /**
+#  * @file kvm_setup.sh
+#  * @description Installs and configures KVM, Libvirt, and Cloud-Init utilities 
+#  * optimized for AMD systems on Xubuntu 24.04.
+#  * @requires sudo/root privileges
+#  * @platform Ubuntu 24.04 (Noble Numbat)
+#  */
+# ==============================================================================
+
+# --- Sudo Privilege Escalation ---
+if [[ $EUID -ne 0 ]]; then
+    echo "This script requires sudo privileges. Rerunning..."
+    exec sudo "$0" "$@"
+fi
+
+# --- Helper Functions ---
+
+# /**
+#  * @function check_step
+#  * @description Verifies the exit status of the previous command and prompts on failure.
+#  * @param {string} $1 - Description of the operation.
+#  * @param {number} $2 - Exit code to check.
+#  */
+check_step() {
+    if [ "$2" -eq 0 ]; then
+        echo -e "[\e[32m PASS \e[0m] $1"
+    else
+        echo -e "[\e[31m FAIL \e[0m] $1"
+        read -p "An error occurred. Abort script? (y/n): " choice
+        case "$choice" in 
+            y|Y ) echo "Exiting..."; exit 1 ;;
+            * ) echo "Continuing as requested..." ;;
+        esac
+    fi
+}
+
+# --- Main Execution ---
+
+# 1. Update Package Repositories
+# Optimized for Ubuntu 24.04 backend
+apt-get update -y
+check_step "Updating system package repositories" $?
+
+# 2. Check Hardware Virtualization (AMD-V)
+# Specifically checking for 'svm' flag for your AMD CPU
+grep -Eoc '(svm)' /proc/cpuinfo > /dev/null
+check_step "Verifying AMD-V hardware virtualization support" $?
+
+# 3. Install Required Packages
+# Includes cloud-image-utils for AL2023 seed generation and OVMF for UEFI support
+PACKAGES=(
+    qemu-kvm 
+    libvirt-daemon-system 
+    libvirt-clients 
+    bridge-utils 
+    virt-manager 
+    ovmf 
+    cloud-image-utils 
+    cpu-checker
+)
+apt-get install -y "${PACKAGES[@]}"
+check_step "Installing KVM, Libvirt, and Cloud-Init utilities" $?
+
+# 4. Configure Group Memberships
+# $SUDO_USER is used to ensure the non-root user gets permissions
+USER_ACCOUNT=${SUDO_USER:-$USER}
+usermod -aG libvirt "$USER_ACCOUNT" && usermod -aG kvm "$USER_ACCOUNT"
+check_step "Adding user $USER_ACCOUNT to libvirt and kvm groups" $?
+
+# 5. Enable AMD Nested Virtualization
+# Optimized for your AMD-based Lenovo IdeaPad Slim 3
+modprobe kvm_amd nested=1
+echo "options kvm_amd nested=1" | tee /etc/modprobe.d/kvm-amd.conf > /dev/null
+check_step "Configuring AMD Nested Virtualization" $?
+
+# 6. Service Management
+systemctl enable --now libvirtd
+check_step "Enabling and starting libvirtd service" $?
+
+# 7. Final System Validation
+kvm-ok > /dev/null 2>&1
+check_step "Final KVM acceleration verification" $?
+
+echo "----------------------------------------------------------------"
+echo "Setup complete. Please REBOOT or log out to apply group changes."
+echo "----------------------------------------------------------------"

@@ -1,0 +1,104 @@
+#!/bin/bash
+
+# ==============================================================================
+# /**
+#  * @file deploy_al2023_vm.sh
+#  * @description Deploys an Amazon Linux 2023 VM, resolving path accessibility
+#  * issues for libvirt-qemu on external or non-standard mount points.
+#  * @date 2025-12-28
+#  * @requires sudo/root privileges
+#  */
+# ==============================================================================
+
+# --- Sudo Privilege Escalation ---
+# $EUID (Effective User ID) 0 is root. Rerun if not elevated.
+if [[ $EUID -ne 0 ]]; then
+    echo "Administrative privileges required. Rerunning with sudo..."
+    exec sudo "$0" "$@"
+fi
+
+# --- Variables ---
+# Dynamically detect current directory and file names
+SEARCH_PATH=$(pwd)
+IMAGE_FILE="al2023.qcow2"
+SEED_ISO="seed.iso"
+VM_NAME="al2023-vm"
+
+ABS_IMAGE="$SEARCH_PATH/$IMAGE_FILE"
+ABS_SEED="$SEARCH_PATH/$SEED_ISO"
+
+# --- Helper Functions ---
+
+# /**
+#  * @function check_step
+#  * @description Validates exit code and provides continue/abort options.
+#  * @param {string} $1 - Description of the step.
+#  * @param {number} $2 - Exit status.
+#  */
+check_step() {
+    if [[ $2 -eq 0 ]]; then
+        echo -e "[\e[32m PASS \e[0m] $1"
+    else
+        echo -e "[\e[31m FAIL \e[0m] $1"
+        read -p "A failure occurred. Continue anyway? (y/n): " choice
+        [[ "$choice" =~ ^[yY]$ ]] || exit 1
+    fi
+}
+
+# --- Execution ---
+
+# 1. Verify File Presence
+echo "Checking for required files in $SEARCH_PATH..."
+if [[ -f "$ABS_IMAGE" ]] && [[ -f "$ABS_SEED" ]]; then
+    FILE_FOUND=0
+else
+    echo "Error: Could not find $IMAGE_FILE or $SEED_ISO in $SEARCH_PATH"
+    FILE_FOUND=1
+fi
+check_step "File existence check" $FILE_FOUND
+
+# 2. Grant Search Permissions to Parent Directories
+# This addresses the 'libvirt-qemu' search permission warning.
+# It grants 'x' (execute/search) to others on every parent folder.
+echo "Granting hypervisor search permissions to directory tree..."
+# Split the path and apply chmod +x to each segment
+current_segment=""
+IFS='/' read -ra ADDR <<< "$SEARCH_PATH"
+for i in "${ADDR[@]}"; do
+    if [[ -n "$i" ]]; then
+        current_segment="$current_segment/$i"
+        chmod o+x "$current_segment"
+    fi
+done
+check_step "Directory tree search permission update" $?
+
+# 3. Grant Ownership to Files
+echo "Assigning file ownership to libvirt-qemu..."
+chown libvirt-qemu:libvirt-qemu "$ABS_IMAGE" "$ABS_SEED"
+check_step "File ownership update" $?
+
+# 4. VM Installation
+# --cpu host-passthrough: Optimized for your AMD Lenovo IdeaPad.
+echo "Starting VM deployment..."
+virt-install \
+    --name "$VM_NAME" \
+    --memory 2048 \
+    --vcpus 2 \
+    --cpu host-passthrough \
+    --os-variant rhel9.0 \
+    --disk path="$ABS_IMAGE",format=qcow2 \
+    --disk path="$ABS_SEED",device=cdrom \
+    --network bridge=virbr0,model=virtio \
+    --graphics none \
+    --import \
+    --noautoconsole
+check_step "Virt-install deployment" $?
+
+# 5. Final Status
+virsh list --all | grep -q "$VM_NAME"
+check_step "VM verification" $?
+
+echo "----------------------------------------------------------------"
+echo "VM '$VM_NAME' is registered."
+echo "Access console: sudo virsh console $VM_NAME"
+echo "----------------------------------------------------------------"
