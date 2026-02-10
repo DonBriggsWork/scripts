@@ -1,16 +1,132 @@
 #!/bin/bash
+# Generate Date: 2026-01-29
+# System: Lenovo IdeaPad Slim 3 15ABR8 | Ubuntu 25.04
 
-# Bring NordVPN up or down
+# -----------------------------------------------------------------------------
+# /**
+#  * @file vpn_manager.sh
+#  * @brief Manages NordVPN connection states with security hardening.
+#  *
+#  * This script handles bringing the VPN up with NordLynx and Killswitch 
+#  * protections, or down to a standard non-VPN state. It includes 
+#  * self-elevation for sudo privileges and per-step verification.
+#  *
+#  * @usage ./vpn_manager.sh [-up | -down | -h | -? | --help]
+#  */
+# -----------------------------------------------------------------------------
 
-clear
-printf "\n   Bringing VPN Up VPN\n=========================\n"
-#TODO: Add code check and process login
- 
-nordvpn set technology nordlynx > /dev/null
-nordvpn set firewall enabled > /dev/null
-nordvpn set killswitch enabled > /dev/null
-nordvpn set notify enabled > /dev/null
-nordvpn set ipv6 disabled > /dev/null
-#nordvpn settings
-nordvpn connect
-nordvpn status
+# --- Sudo Privilege Check & Re-run ---
+# $EUID refers to the Effective User ID of the process. Root is 0.
+if [ "$EUID" -ne 0 ]; then
+    echo "This script requires sudo privileges. Re-running with sudo..."
+    sudo "$0" "$@"
+    exit $?
+fi
+
+# --- Helper Function: Display Usage ---
+# Provides JDOC-compatible documentation reference for terminal users.
+show_help() {
+    cat << EOF
+Usage: $(basename "$0") [OPTION]
+
+A secure wrapper for NordVPN CLI on Ubuntu.
+
+Options:
+  -up         Apply security settings and connect to VPN (NordLynx).
+  -down       Disconnect VPN and restore standard network settings.
+  -h, --help  Display this help message and exit.
+  -?          Display this help message and exit.
+
+Running without options will display the current NordVPN status.
+EOF
+}
+
+# --- Helper Function: Verify Success ---
+verify_step() {
+    if [ $? -eq 0 ]; then
+        echo "[PASS] $1"
+    else
+        echo "[FAIL] $1"
+        read -p "An error occurred. Do you want to continue? (y/n): " choice
+        case "$choice" in 
+            y|Y ) echo "Continuing...";;
+            * ) echo "Exiting script."; exit 1;;
+        esac
+    fi
+}
+
+# --- Action: VPN UP ---
+vpn_up() {
+    echo "Configuring secure VPN environment..."
+    
+    # Check if logged in
+    nordvpn status | grep -q "Not logged in"
+    if [ $? -eq 0 ]; then
+        echo "[!] Not logged in. Please run 'nordvpn login' first."
+        exit 1
+    fi
+
+    nordvpn set technology nordlynx > /dev/null
+    verify_step "Technology set to NordLynx"
+
+    nordvpn set firewall enabled > /dev/null
+    verify_step "Firewall enabled"
+
+    nordvpn set killswitch enabled > /dev/null
+    verify_step "Killswitch enabled"
+
+    nordvpn set notify enabled > /dev/null
+    verify_step "Notifications enabled"
+
+    nordvpn set ipv6 disabled > /dev/null
+    verify_step "IPv6 disabled (Leak Prevention)"
+
+    echo "Establishing connection..."
+    nordvpn connect
+    verify_step "VPN Connection"
+    
+    nordvpn status
+}
+
+# --- Action: VPN DOWN ---
+vpn_down() {
+    echo "Returning to non-VPN configuration..."
+    
+    nordvpn disconnect
+    verify_step "VPN Disconnection"
+
+    nordvpn set killswitch disabled > /dev/null
+    verify_step "Killswitch disabled"
+
+    nordvpn set firewall disabled > /dev/null
+    verify_step "Firewall disabled"
+    
+    nordvpn set ipv6 enabled > /dev/null
+    verify_step "IPv6 re-enabled"
+
+    echo "System restored to standard network state."
+    nordvpn status
+}
+
+# --- Main Logic (Argument Parsing) ---
+case "$1" in
+    -up)
+        vpn_up
+        ;;
+    -down)
+        vpn_down
+        ;;
+    -h|--help|"-?")
+        show_help
+        exit 0
+        ;;
+    "")
+        echo "--- Current NordVPN Status ---"
+        nordvpn status
+        ;;
+    *)
+        echo "Error: Unknown option '$1'"
+        show_help
+        exit 1
+        ;;
+esac

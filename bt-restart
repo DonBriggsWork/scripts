@@ -1,15 +1,69 @@
 #!/bin/bash
 #
-#####################################################################
-# bt-restart                   ##         Initial Rev: 01-jan-2022  #
-# By: Don! Briggs <DonBriggsWork@gmail.com>                         #                  
-#####################################################################
-#
-# Resrart blootooth services via 'systemctl'. Sometimes useful for 
-# resolving bluetopth issues that Linux is plagued with.
-#####################################################################
+# JSDoc:
+# @file bt-reset.sh
+# @description Completely resets the Bluetooth stack on Ubuntu 25.04.
+# Purges all saved pairings, reloads kernel modules, and restarts services.
+# @version 1.1
+# @date 2026-02-09
+# @author Gemini AI (Personalized for Lenovo IdeaPad Slim 3)
 
-printf "\nRestarting Bluetooth Services\n"
-sudo systemctl restart bluetooth.target
-sudo systemctl restart bluetooth.service
-printf "  -Done\n"
+# --- Sudo Privilege Check/Re-run ---
+# $EUID refers to the Effective User ID. Root is always 0.
+if [[ $EUID -ne 0 ]]; then
+    echo "This script requires sudo privileges. Re-running with sudo..."
+    exec sudo "$0" "$@"
+fi
+
+# --- Helper Function for Verification ---
+verify_step() {
+    if [ $? -eq 0 ]; then
+        echo "[ PASS ] $1"
+    else
+        echo "[ FAIL ] $1"
+        read -p "Operation failed. Continue anyway? (y/n): " choice
+        case "$choice" in 
+            y|Y ) echo "Continuing...";;
+            * ) echo "Exiting script."; exit 1;;
+        esac
+    fi
+}
+
+echo "Starting Bluetooth Factory Reset for Ubuntu 25.04..."
+
+# 1. Stop Bluetooth Service
+systemctl stop bluetooth.service
+verify_step "Stopped bluetooth.service"
+
+# 2. Unload Bluetooth Kernel Modules (btusb is standard for AMD Ryzen 7 5825U chipsets)
+# Unloading triggers a hardware-level re-initialization upon reload.
+modprobe -r btusb
+verify_step "Unloaded bluetooth kernel modules (btusb)"
+
+# 3. Purge Saved Pairings (Filesystem Level)
+# Bluetooth pairings are stored in /var/lib/bluetooth/[Adapter MAC]
+if [ -d "/var/lib/bluetooth" ]; then
+    rm -rf /var/lib/bluetooth/*
+    verify_step "Purged all saved device pairings from /var/lib/bluetooth"
+else
+    echo "[ INFO ] No pairing directory found. Skipping purge."
+fi
+
+# 4. Clear rfkill Soft Blocks
+rfkill unblock bluetooth
+verify_step "Unblocked bluetooth via rfkill"
+
+# 5. Reload Kernel Modules
+modprobe btusb
+verify_step "Reloaded bluetooth kernel modules"
+
+# 6. Start Bluetooth Service
+systemctl start bluetooth.service
+verify_step "Started bluetooth.service"
+
+# 7. Power on the Controller via bluetoothctl
+bluetoothctl power on
+verify_step "Powered on Bluetooth adapter"
+
+echo -e "\n--- Reset Complete ---"
+echo "Bluetooth is now in a clean state. You will need to re-pair all devices."

@@ -1,0 +1,64 @@
+#!/bin/bash
+
+# ==============================================================================
+# Script Name    : inst-Alpha_AWUS036ACH
+# Description    : Installs RTL8812AU drivers using the morrownr stable branch
+# Generation Date: 2026-02-08
+# ==============================================================================
+
+/**
+ * @file This script automates the installation of the RTL8812AU driver.
+ * Optimized for Ubuntu 25.04 and AMD Ryzen 7 5825U hardware.
+ */
+
+# Check if script is run as root (EUID 0 refers to the root user)
+if [ "$EUID" -ne 0 ]; then
+    echo "This script requires sudo privileges. Rerunning..."
+    sudo "$0" "$@"
+    exit $?
+fi
+
+echo "--- Starting ALFA AWUS036ACH Driver Installation ---"
+
+# --- Step 1: Cleanup Previous Failures ---
+echo "Cleaning up any previous failed DKMS builds..."
+# Remove any existing registration of the 8812au module to prevent 'Already Exists' errors
+dkms remove 8812au/5.6.4.2_35491.20191025 --all &>/dev/null
+rm -rf /usr/src/8812au-5.6.4.2_35491.20191025 &>/dev/null
+
+# --- Step 2: Install Kernel Headers ---
+echo "Ensuring kernel headers are present for $(uname -r)..."
+if apt install -y "linux-headers-$(uname -r)" build-essential dkms git; then
+    echo "[PASS] System dependencies verified."
+else
+    echo "[FAIL] Failed to install dependencies."
+    exit 1
+fi
+
+# --- Step 3: Clone Driver Repository (Public Access) ---
+SRC_DIR="/usr/src/rtl8812au-morrownr"
+if [ -d "$SRC_DIR" ]; then rm -rf "$SRC_DIR"; fi
+
+echo "Cloning RTL8812AU driver (Public GitHub)..."
+# Using the direct .git suffix to ensure Git handles it as a standard public repo
+if git clone --depth 1 https://github.com/morrownr/8812au-20210629.git "$SRC_DIR"; then
+    echo "[PASS] Repository cloned."
+else
+    echo "[FAIL] GitHub prompted for login or repository not found."
+    echo "Check your internet connection or if the URL is blocked."
+    exit 1
+fi
+
+# --- Step 4: Installation ---
+cd "$SRC_DIR" || exit
+echo "Starting driver compilation and installation..."
+# morrownr's install script is interactive but handles the heavy lifting
+# If you want it fully automated, we can use: sudo ./install-driver.sh NoPrompt
+if ./install-driver.sh; then
+    echo "[PASS] Driver installed successfully."
+else
+    echo "[FAIL] Installation failed."
+    exit 1
+fi
+
+echo "--- Process Complete ---"

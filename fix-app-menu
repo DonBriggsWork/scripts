@@ -1,0 +1,47 @@
+#!/bin/bash
+
+# Generation Date: 2026-02-04
+# System: Lenovo IdeaPad Slim 3 | Ubuntu 25.04
+# Description: Refreshes the desktop database and icon cache to fix missing menu entries.
+
+/**
+ * Checks for sudo privileges and restarts the script with sudo if necessary.
+ * $EUID refers to the Effective User ID; a value of 0 indicates root privileges.
+ */
+if [ "$EUID" -ne 0 ]; then
+    echo "This script requires sudo privileges. Rerunning with sudo..."
+    exec sudo "$0" "$@"
+fi
+
+/**
+ * Function to handle command execution and user choice on failure.
+ * @param $1 The command to execute.
+ * @param $2 Description of the operation.
+ */
+run_step() {
+    echo "Running: $2..."
+    if $1; then
+        echo "[PASS] $2 completed successfully."
+    else
+        echo "[FAIL] $2 failed."
+        read -p "Would you like to continue anyway? (y/n): " choice
+        case "$choice" in 
+          y|Y ) echo "Continuing...";;
+          * ) echo "Exiting script."; exit 1;;
+        esac
+    fi
+}
+
+# 1. Update the desktop database for the system applications folder
+run_step "update-desktop-database /usr/share/applications" "Update Desktop Database"
+
+# 2. Update the icon cache (often the reason apps remain invisible or show generic icons)
+run_step "gtk-update-icon-cache -f -t /usr/share/icons/hicolor" "Update Icon Cache"
+
+# 3. Trigger a manual refresh of the GNOME shell (Specific to GNOME environments)
+# Note: This uses 'touch' on the applications folder to trigger a FAM (File Alteration Monitor) event.
+run_step "touch /usr/share/applications" "Triggering GNOME menu refresh"
+
+echo "-------------------------------------------------------"
+echo "Process complete. Please check your applications menu."
+echo "If the app is still missing, it may not have a .desktop file."

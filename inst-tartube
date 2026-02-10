@@ -1,59 +1,42 @@
 #!/bin/bash
 # -------------------------------------------------------------------------
-# Script Name: inst-tartube
-# Description: Installs Tartube, yt-dlp, FFmpeg, and dependencies on Ubuntu 24.04.
-# Generation Date: 2026-01-04
+# Script Name: install_tartube_2504.sh
+# Description: Installs Tartube on Xubuntu 25.04 with updated library names.
+# Generation Date: 2026-02-03
 # -------------------------------------------------------------------------
 
-# Check if script is run as root (EUID 0 refers to the root user)
+# JDOC: Verify sudo privileges ($EUID 0 is root).
 if [ "$EUID" -ne 0 ]; then
-    echo "This script requires sudo privileges. Rerunning with sudo..."
+    echo "This script requires sudo. Rerunning..."
     sudo "$0" "$@"
     exit $?
 fi
 
-# JDOC: Function to verify the success of the previous command.
-# @param $1 The description of the operation.
+# JDOC: Status verification function.
 verify_step() {
     if [ $? -eq 0 ]; then
-        echo "[PASS] $1 completed successfully."
+        echo "[PASS] $1"
     else
-        echo "[FAIL] $1 failed."
-        read -p "Would you like to continue anyway? (y/n): " choice
-        case "$choice" in 
-            y|Y ) echo "Continuing...";;
-            * ) echo "Exiting."; exit 1;;
-        esac
+        echo "[FAIL] $1"
+        read -p "Continue anyway? (y/n): " choice
+        [[ "$choice" != "y" ]] && exit 1
     fi
 }
 
-echo "Starting Tartube installation for Ubuntu 24.04..."
-
-# 1. Update package lists
+echo "Updating repositories..."
 apt update
-verify_step "System package update"
+verify_step "Repository update"
 
-# 2. Install core dependencies (Python, GTK, FFmpeg)
+echo "Installing GTK3 dependencies and FFmpeg..."
+# Replaced libcanberra-gtk-module with libcanberra-gtk3-module
 apt install -y python3 python3-pip python3-gi python3-requests \
-    gir1.2-gtk-3.0 ffmpeg libcanberra-gtk-module
-verify_step "Dependency installation"
+    gir1.2-gtk-3.0 ffmpeg libcanberra-gtk3-module libcanberra-gtk3-0
+verify_step "Library installation"
 
-# 3. Install/Update yt-dlp (Recommended downloader)
-# Using pip to ensure the latest version, as apt versions are often outdated.
-pip3 install -U yt-dlp --break-system-packages
-verify_step "yt-dlp installation"
+echo "Installing yt-dlp and Tartube via pip..."
+# Note: Ubuntu 25.04 requires --break-system-packages for global pip installs 
+# unless using a virtual environment.
+pip3 install -U yt-dlp tartube --break-system-packages
+verify_step "Pip installation"
 
-# 4. Install Tartube via PyPI
-pip3 install tartube --break-system-packages
-verify_step "Tartube installation"
-
-# 5. Add local bin to PATH if not present
-if [[ ":$PATH:" != *":$HOME/.local/bin:"* ]]; then
-    echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
-    echo "[INFO] Added ~/.local/bin to PATH. Please run 'source ~/.bashrc' after the script finishes."
-fi
-
-echo "-------------------------------------------------------"
-echo "Installation complete! You can start Tartube by typing: tartube"
-echo "Note: On first run, go to Edit > System Preferences > Downloaders"
-echo "and ensure the path points to yt-dlp."
+echo "Installation complete. Start Tartube by typing 'tartube' in the terminal."
