@@ -1,11 +1,12 @@
 #!/bin/bash
 
-# @file dev_optimize_v3.sh
-# @description SSD, I/O, and Power optimization for AI Developers on Ubuntu 24.04 (AMD Lenovo).
-# @author Gemini
-# @version 1.3.0
+# @file optimize_xubuntu_nosnap.sh
+# @description System optimization for AMD Lenovo IdeaPad Slim 3. Focus: SSD, I/O, and Power.
+# @generation_date 2026-02-09
+# @version 1.6.0
 
-# --- Root Privilege Check & Rerun ---
+# --- Root Privilege Check ---
+# $EUID refers to the Effective User ID; 0 is root.
 if [ "$EUID" -ne 0 ]; then
     echo "This script requires sudo privileges. Rerunning with sudo..."
     exec sudo "$0" "$@"
@@ -13,112 +14,102 @@ if [ "$EUID" -ne 0 ]; then
 fi
 
 # --- Helper Function: Pass/Fail Verification ---
-# @param {string} $1 - Description of the task performed.
+# @param {string} $1 - Description of the operation.
 check_status() {
     if [ $? -eq 0 ]; then
         echo -e "[PASS] $1"
     else
         echo -e "[FAIL] $1"
-        read -p "Operation failed. Do you want to continue? (y/n): " choice
+        read -p "Operation failed. Do you want to (c)ontinue or (e)xit? [c/e]: " choice
         case "$choice" in 
-          y|Y ) echo "Continuing...";;
-          * ) echo "Exiting script."; exit 1;;
+          [eE]* ) echo "Exiting script."; exit 1;;
+          * ) echo "Proceeding...";;
         esac
     fi
 }
 
-echo "Starting Developer-focused Optimization for Lenovo IdeaPad Slim 3..."
+echo "Starting Xubuntu 24.04 Optimization (Native/No-Snap)..."
 
-# 1. Update Repositories
+# 1. Update Repositories and Install Build Dependencies
+# Necessary for compiling auto-cpufreq from source since Snap is disabled.
 apt update
-check_status "Updating package lists"
+apt install -y git python3-pip python3-setuptools python3-dev dmidecode
+check_status "Installing build dependencies"
 
-# 2. Hardware Support & AI Development Dependencies
-# amd64-microcode: CPU stability
-# python3-pip: Essential for AI/LLM tools
-apt install -y amd64-microcode python3-pip python3-venv
-check_status "Installing AMD microcode and Python environment tools"
+# 2. SSD Optimization: I/O Scheduler (udev)
+# Modern NVMe drives (like yours) function best with 'none' scheduling.
+cat <<EOF > /etc/udev/rules.d/60-scheduler.rules
+ACTION=="add|change", KERNEL=="nvme[0-9]*", ATTR{queue/scheduler}="none"
+EOF
+check_status "Setting persistent NVMe scheduler to 'none'"
 
-# 3. SSD & Filesystem Optimization (noatime)
-# Optimization: Reduces disk writes by not updating access times for every file read.
+# 3. SSD Optimization: Mount Options & TRIM
+# Optimization: 'noatime' stops the SSD from writing every time a file is read.
 if ! grep -q "noatime" /etc/fstab; then
     sed -i 's/errors=remount-ro/errors=remount-ro,noatime/' /etc/fstab
-    check_status "Adding 'noatime' to SSD mount options in fstab"
-else
-    echo "[SKIP] 'noatime' already present in fstab."
+    check_status "Adding 'noatime' to fstab"
 fi
+systemctl enable --now fstrim.timer
+check_status "Enabling weekly SSD TRIM"
 
-# 4. Enable Weekly SSD TRIM
-# Ensures the SSD maintains performance by cleaning unused blocks.
-systemctl enable fstrim.timer
-check_status "Enabling periodic SSD TRIM"
-
-# 5. Advanced Power Management (auto-cpufreq)
-# Better than default Ubuntu power-profiles for AMD laptop efficiency.
-if ! command -v auto-cpufreq &> /dev/null; then
-    apt install -y auto-cpufreq
-    systemctl mask power-profiles-daemon
-    systemctl enable --now auto-cpufreq
-    check_status "Installing and configuring auto-cpufreq"
-fi
-
-# 6. Optimized Swap & Kernel Tweaks
-# Optimization: Prefer compressed RAM (zRAM) over physical disk swap.
+# 4. Memory Management: zRAM & Sysctl
+# Optimization: 16GB RAM works best with 10% swappiness and compressed RAM-swap.
 apt install -y zram-config
-check_status "Installing zRAM"
-
-cat <<EOF > /etc/sysctl.d/99-dev-performance.conf
-# Reduce swappiness to keep data in RAM longer
+cat <<EOF > /etc/sysctl.d/99-performance.conf
 vm.swappiness=10
-# Control how often the system flushes data to SSD (Smooths out AI model loading)
+vm.vfs_cache_pressure=50
 vm.dirty_ratio=15
 vm.dirty_background_ratio=5
-# Improve responsiveness for file-heavy dev work
-vm.vfs_cache_pressure=50
 EOF
 sysctl --system > /dev/null
-check_status "Applying I/O and Kernel memory tweaks"
+check_status "Configuring zRAM and kernel memory ratios"
 
-# 7. NVMe I/O Scheduler Optimization
-# Modern SSDs perform best with 'none' or 'mq-deadline'
-if [ -d "/sys/block/nvme0n1" ]; then
-    echo "none" > /sys/block/nvme0n1/queue/scheduler
-    check_status "Setting NVMe I/O scheduler to 'none'"
+# 5. Power Management: auto-cpufreq (Source Install)
+# This optimizes your Ryzen 7 5825U frequency scaling natively.
+if ! command -v auto-cpufreq &> /dev/null; then
+    echo "Installing auto-cpufreq from source (No Snap)..."
+    TEMP_DIR=$(mktemp -d)
+    git clone https://github.com/AdnanHodzic/auto-cpufreq.git "$TEMP_DIR"
+    cd "$TEMP_DIR" && ./auto-cpufreq-installer --install
+    check_status "Installing auto-cpufreq from source"
+    
+    systemctl mask power-profiles-daemon
+    check_status "Masking default Ubuntu power daemon"
+    cd - > /dev/null
+    rm -rf "$TEMP_DIR"
 fi
 
-# 8. AMD P-State Active Mode
+# 6. Kernel Driver: AMD P-State Active
 if ! grep -q "amd_pstate=active" /etc/default/grub; then
     sed -i 's/GRUB_CMDLINE_LINUX_DEFAULT="/GRUB_CMDLINE_LINUX_DEFAULT="amd_pstate=active /' /etc/default/grub
     update-grub
-    check_status "Configuring AMD P-State driver"
-else
-    echo "[SKIP] AMD P-State already active."
+    check_status "Enabling AMD P-State Active mode in GRUB"
 fi
 
-# 9. Service Cleanup (Disable non-essential background chatter)
+# 7. Disable Useless Background Services
 SERVICES=(
     "apport.service"            # Crash reporting
     "whoopsie.service"          # Telemetry
-    "cups-browsed.service"      # Network printer polling
+    "cups-browsed.service"      # Printer polling
     "avahi-daemon.service"      # Network discovery
-    "speech-dispatcher.service" # Text-to-speech
+    "speech-dispatcher.service" # Accessibility speech
 )
 for service in "${SERVICES[@]}"; do
     systemctl disable --now "$service" >/dev/null 2>&1
 done
 check_status "Disabling non-essential background services"
 
-# 10. Lenovo Battery Conservation Mode
+# 8. Lenovo Battery Conservation
+# Limits charge to 60-80% to prolong battery health for plugged-in dev work.
 IFACE=$(ls /sys/bus/platform/drivers/ideapad_acpi/ 2>/dev/null | grep VPC)
 if [ -n "$IFACE" ]; then
     echo 1 > "/sys/bus/platform/drivers/ideapad_acpi/$IFACE/conservation_mode"
-    check_status "Enabling Lenovo Battery Conservation (Preserves battery during plugged-in dev sessions)"
+    check_status "Activating Lenovo Battery Conservation Mode"
 fi
 
-# 11. Cleanup
+# 9. Final Cleanup
 apt autoremove -y && apt autoclean
 journalctl --vacuum-time=1d
 check_status "Final system cleanup"
 
-echo -e "\n[COMPLETED] System is now optimized for AI development and SSD longevity."
-echo "Please REBOOT to apply the kernel, GRUB, and fstab changes."
+echo -e "\n[DONE] Optimization complete. Please REBOOT to apply Kernel and SSD changes."
