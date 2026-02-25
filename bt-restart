@@ -21,7 +21,7 @@ verify_step() {
         echo "[ PASS ] $1"
     else
         echo "[ FAIL ] $1"
-        read -p "Operation failed. Continue anyway? (y/n): " choice
+        read -r "Operation failed. Continue anyway? (y/n): " choice
         case "$choice" in 
             y|Y ) echo "Continuing...";;
             * ) echo "Exiting script."; exit 1;;
