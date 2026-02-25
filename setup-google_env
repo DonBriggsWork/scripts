@@ -1,0 +1,70 @@
+#!/bin/bash
+# Generation Date: 2026-02-18
+# Description: GAS Local Dev Environment Fix for Xubuntu 24.04 (No Sudo Required)
+# Optimization: Tailored for AMD Ryzen 7 5825U and NVM-based Node management.
+
+##
+# @function check_node_version
+# @description Validates Node.js version >= 20. 
+# $EUID is used here only for a warning if run as root, which is discouraged with NVM.
+##
+check_node_version() {
+    if [[ "$EUID" -eq 0 ]]; then
+        echo "[WARN] Running as root/sudo while using NVM is not recommended."
+        echo "This may cause permission issues in /home/dbriggs/.nvm"
+    fi
+
+    if ! command -v node &> /dev/null; then
+        echo "[FAIL] Node.js not found. Ensure 'nvm use --lts' was run."
+        exit 1
+    fi
+
+    local node_version
+    node_version=$(node -v | cut -d'v' -f2 | cut -d'.' -f1)
+
+    if [[ "$node_version" -lt 20 ]]; then
+        echo "[FAIL] Node version $node_version is too low."
+        echo "Current Shell Node: $(which node)"
+        exit 1
+    else
+        echo "[PASS] Node.js v$node_version detected."
+    fi
+}
+
+##
+# @function install_tools
+# @description Installs clasp and project types. 
+# Includes status verification for each step.
+##
+install_tools() {
+    echo "Installing @google/clasp globally (User Space)..."
+    npm install -g @google/clasp --quiet
+    
+    if [[ $? -eq 0 ]]; then
+        echo "[PASS] Clasp installed."
+    else
+        echo "[FAIL] Clasp installation failed."
+        read -p "Continue to type installation? (y/n): " choice
+        [[ "$choice" != "y" ]] && exit 1
+    fi
+
+    echo "Initializing local package and GAS types..."
+    # Ensure we are in a project directory
+    [[ ! -f "package.json" ]] && npm init -y --quiet
+    
+    npm install --save-dev @types/google-apps-script --quiet
+    
+    if [[ $? -eq 0 ]]; then
+        echo "[PASS] TypeScript definitions installed."
+    else
+        echo "[FAIL] Failed to install types."
+        exit 1
+    fi
+}
+
+# Execute script logic
+check_node_version
+install_tools
+
+echo "---"
+echo "Setup Complete. You can now run 'clasp login' without sudo."

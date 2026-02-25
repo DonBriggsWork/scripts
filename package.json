@@ -1,0 +1,16 @@
+{
+  "name": "scripts",
+  "version": "1.0.0",
+  "description": "A bunch of usefull scripts, mostly written in BASH. I have developed these scripts over the years to assist with everyday tasks. ## Introduction  This repository contains a bunch of useful scripts. They are mostly written in BASH. Some scripts have become outdated, or are not currently working. This is my scrap-paper repository where I put stuff that I am throwing together.",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "devDependencies": {
+    "@types/google-apps-script": "^2.0.8"
+  }
+}

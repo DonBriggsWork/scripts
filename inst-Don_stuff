@@ -1,240 +1,137 @@
 #!/bin/bash
+#
+# @file init-don.sh
+# @description Initializes Xubuntu 24.04 on Lenovo IdeaPad Slim 3 (AMD Ryzen 7 5825U).
+# Configures Nala, removes Snaps, and installs essential dev/media packages.
+# @version 2.0
+# @date 2026-02-09
+#
+
 # shellcheck disable=SC1090
 
-# init-Don
-#
-# Initialize a newly created Xubuntu workstation. Load packages and
-# configurations required by Don!
-#
+# --- Environment Variables ---
+# $EUID: Effective User ID. 0 represents the root user.
+# $SUDO_USER: The username of the person who invoked sudo.
 
+# --- Validation Logic ---
 
-
-function instPkg {
-        trap 'echo oh, I am slain; exit' INT
-        #  sudo DEBIAN_FRONTEND=noninteractive apt-get install ubuntu-gnome-desktop
-        local instCmd="sudo DEBIAN_FRONTEND=noninteractive ""$pkgMgr"" install -y ""$1"
-        printf "    - Installing: $1  "
-        if eval "$instCmd" &> /dev/null; then
-        # if eval "$instCmd"; then
-            printf "[SUCCESS]\n"
-        else
-            printf "[ERROR]\n"
-            exit 99
-        fi
+# Validates the result of the previous command.
+# Provides user the option to exit or continue on failure.
+# @param $1 String - The name of the operation performed.
+verify_step() {
+    if [ $? -eq 0 ]; then
+        printf " [SUCCESS]\n"
+    else
+        printf " [FAILED]\n"
+        read -p "Operation '$1' failed. Continue anyway? (y/n): " choice
+        case "$choice" in 
+            y|Y ) echo "Continuing...";;
+            * ) echo "Exiting script."; exit 1;;
+        esac
+    fi
 }
 
-declare pkgMgr=""
+# Installs a package using the detected package manager.
+# @param $1 String - Package name(s).
+instPkg() {
+    printf "    - Installing: %s" "$1"
+    # DEBIAN_FRONTEND=noninteractive prevents prompts during install
+    sudo DEBIAN_FRONTEND=noninteractive "$pkgMgr" install -y $1 > /dev/null 2>&1
+    verify_step "$1"
+}
 
+# --- Root Check & Elevation ---
+if [ "$EUID" -ne 0 ]; then
+    # Try to re-run the script with sudo if available; otherwise exit with guidance.
+    if command -v sudo >/dev/null 2>&1; then
+        echo "This script requires root. Re-running with sudo..."
+        exec sudo bash "$0" "$@"
+    else
+        echo "This script requires root privileges but 'sudo' is not available."
+        echo "Please run this script as root (e.g. via 'su -c') or install sudo."
+        exit 1
+    fi
+fi
 
-# --- Begin Main ---
+# Load user environment if running under sudo
+if [ -n "$SUDO_USER" ]; then
+    # shellcheck source=/dev/null
+    [ -f "/home/$SUDO_USER/.bashrc" ] && source "/home/$SUDO_USER/.bashrc"
+fi
 
 clear
-printf "                 Initializing Don! Workstation\n"
-printf "===============================================================\n"
+echo "==============================================================="
+echo "           Initializing Don! Workstation (Xubuntu 24.04)"
+echo "==============================================================="
 
+# --- Package Manager Setup ---
 
-if [ "$EUID" -ne 0 ]; then
-        # Script was not invoked with sudo. Rerun with sudo
-        exec sudo "$0" "$@"
-else
-    if [ -n "$SUDO_USER" ]; then
-        # Load login users environment variables
-        source "/home/$SUDO_USER/.bashrc" 2>/dev/null
-    fi
-fi
-
-# Install Nala Package manager, if not installed
+# Install Nala first for better parallel downloads on your Ryzen 7
 if ! command -v nala &> /dev/null; then
-    printf "  - Installing Nala Package (1 mins):       "
-    if instPkg nala &> /dev/null; then
-        printf "[SUCCESS]\n"
-    else
-        printf "[WARNING]\n"
-    fi
-else
-    printf "  - Nala package manager installed\n"
+    printf "  - Bootstrapping Nala package manager..."
+    sudo apt update && sudo apt install -y nala > /dev/null 2>&1
+    verify_step "Nala Bootstrap"
 fi
 
-# Select package manager to use for remainder of script
+# Set package manager preference
 if command -v nala &> /dev/null; then
-    printf "  - Switching to Nala package manager\n"
     pkgMgr="nala"
+    echo "  - Using Nala (Optimized for Lenovo Slim 3)"
 else
-    printf "  - Using apt package manager\n"
-    pkgMgr="nala"
+    pkgMgr="apt"
+    echo "  - Using standard APT"
 fi
 
-# Add all PPA Repositories that will be used throughout the script
-printf "  - Adding Repositories (1 mins):               "
-sudo add-apt-repository -y universe  &> /dev/null
-sudo add-apt-repository ppa:mozillateam/ppa
-sudo add-apt-repository ppa:danielrichter2007/grub-customizer
-printf "\n"
+# --- Repository Management ---
 
-printf "  - Updating APT indexes (3 mins):              "
-if [ "$pkgMgr" == "nala" ]; then
-    if sudo nala update &> /dev/null; then
-        printf "[SUCCESS]\n"
-    else
-        printf "[ERROR  ]\n"
-        exit 09
-    fi
-else
-    if sudo apt update -y &> /dev/null; then
-        printf "[SUCCESS]\n"
-    else
-        printf "[ERROR  ]\n"
-        exit 10
-    fi
-fi
-
-printf "  - Removing Snap Packages (1 mins):            "
-sudo snap remove thunderbird
-sudo apt purge thunderbird
-sudo snap remove firefox
-sudo apt purge firefox
-txtFile="/etc/apt/preferences.d/firefox-no-snap"
-sudo echo "Package: firefox*" >> txtFile
-sudo echo "Pin: release o=Ubuntu*" >> txtFile
-sudo echo "Pin-Priority: -1" >> txtFile
-
-printf "  - removing snap support (1 mins):             "
-# Remove all installed snap packages
-snap list --all | awk '/^[^ ]+ [^ ]+/ {print $1, $3}' |
-while read snapname revision; do
-    sudo snap remove "$snapname" --revision="$revision"
-done
-
-# Remove Snap mounts
+printf "  - Adding PPA Repositories..."
 {
-    for unit in $(systemctl list-units | grep snap | awk '{print $1}'); do
-	printf "Unit: $    - unit \n"
-        sudo systemctl disable $unit
-    done
-} > /dev/null 2>&1 && echo "Success: All snap systemd units disabled" || echo "Error: Failed to disable snap systemd units"
+    sudo add-apt-repository -y universe
+    sudo add-apt-repository -y ppa:mozillateam/ppa
+    sudo add-apt-repository -y ppa:danielrichter2007/grub-customizer
+} > /dev/null 2>&1
+verify_step "PPAs"
 
+printf "  - Refreshing Package Indexes..."
+sudo "$pkgMgr" update > /dev/null 2>&1
+verify_step "Update"
 
-cd ~/snap
-sudo rm -rf ~/snap
+# --- Snap Removal & Blocking ---
 
+printf "  - Purging Firefox/Thunderbird Snaps..."
+sudo snap remove --purge firefox thunderbird > /dev/null 2>&1
+sudo apt purge -y firefox thunderbird > /dev/null 2>&1
+verify_step "Snap Purge"
 
-printf "  - Upgrading Installed Packages (11 mins):     "
-if [ "$pkgMgr" == "nala" ]; then
-    if sudo nala upgrade -y --full --fix-broken --autoremove --install-recommends &> /dev/null; then
-        printf "[SUCCESS]\n"
-    else
-        printf "[ERROR  ]\n"
-        exit 11
-    fi
-else
-    echo "APT-GET"
-    if sudo apt upgrade --full &> /dev/null; then
-        printf "[SUCCESS]\n"
-    else
-        printf "[ERROR  ]\n"
-        exit 12
-    fi
-fi
+printf "  - Pinning Firefox to PPA (No-Snap)..."
+cat <<EOF | sudo tee /etc/apt/preferences.d/firefox-no-snap > /dev/null
+Package: firefox*
+Pin: release o=LP-PPA-mozillateam
+Pin-Priority: 1001
+EOF
+verify_step "Apt Pinning"
 
+printf "  - Disabling Snap Systemd Units..."
+for unit in $(systemctl list-units --type=mount | grep snap | awk '{print $1}'); do
+    sudo systemctl disable --now "$unit" > /dev/null 2>&1
+done
+verify_step "Snap Units"
 
+# --- Main Package Installation ---
 
+echo "  - Installing Utilities & System Tools"
+instPkg "synaptic gparted wget curl keychain git neofetch tldr"
+instPkg "gnome-disk-utility blackbird-gtk-theme gnome-tweaks nautilus-dropbox"
+instPkg "bleachbit qbittorrent firefox"
 
-printf "\n  - Installing Linux Utils\n"
-instPkg synaptic
-instPkg gparted
-instPkg gpart
-instPkg tasksel
-instPkg wget
-instPkg curl
-instPkg keychain
-instPkg git
-instPkg neofetch
-instPkg tldr
+echo "  - Installing Media Suite"
+instPkg "ffmpeg yt-dlp vlc"
 
-printf "\n  - Installing Gnome-ish Stuff\n"
-instPkg gnome-disk-utility
-instPkg blackbird-gtk-theme
-instPkg gnome-tweaks
-instPkg nautilus-dropbox
-instPkg gnome-tweaks
-instPkg gnome-shell-extensions
-instPkg dconf-editor
-instPkg gnome-weather
-instPkg kupfer
+# --- Hardware Optimization (Ryzen 7 / AMD GPU) ---
+printf "  - Cleaning up and optimizing..."
+sudo "$pkgMgr" autoremove -y > /dev/null 2>&1
+verify_step "Cleanup"
 
-printf "\n  - Installing Various Applications\n"
-instPkg bleachbit
-instPkg dirmngr
-instPkg gnupg apt-transport-https
-instPkg ca-certificates
-instPkg software-properties-common
-instPkg qbittorrent
-instPkg firefox
-
-printf "\n  - Installing Techie Stuff\n"
-# sudo add-apt-repository ppa:danielrichter2007/grub-customizer
-# sudo apt update
-# sudo apt install grub-customizer
-
-# sudo apt install virtualbox
-
-printf "\n  - Installing Media Applications\n"
-instPkg ffmpeg
-instPkg yt-dlp
-instPkg vlc
-
-# if
-#   ! [ -f "$scriptDir"/bash_aliases ];
-# then
-#   printf "    - bash_aliases File does not exist [Skipping]\n"
-# else
-#   printf "    - Installing 'bash_aliases' file: "
-#   cp bash_aliases ~/.bash_aliases
-#   printf " [Success]\n"
-# fi
-
-# if
-#   ! [ -f "$scriptDir"/profile ];
-# then
-#   printf "    - profile File does not exist [Skipping]\n"
-# else
-#   printf "    - Installing 'profile' file: "
-#   mv "$HOME/.profile" "$HOME/.profile.bak"
-#   mv profile ~/.profile
-#   source "$HOME/.profile"
-#   printf " [Success]\n"
-# fi
-
-
-
-
-
-
-
-#printf "  - Installing Power/Hibernate Utils\n"
-#instPkg pm-utils hibernate
-#instPkg pm-hibernate
-#instPkg pm-utils
-#instPkg pm-hibernate
-
-# Install Github CLI
-# printf "  - Installing GIThub CLI\n"
-# type -p curl >/dev/null || (sudo apt update && sudo apt install curl -y)
-# curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg \
-# && sudo chmod go+r /usr/share/keyrings/githubcli-archive-keyring.gpg \
-# && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list > /dev/null \
-# && sudo apt update \
-# && sudo apt install gh -y
-
-# # Install AWS CLI
-# printf "  - Installing AWS CLI\n"
-# sudo apt remove -y awscli > /dev/null
-# cd "$HOME/Downloads" || printf "ERROR: Could not switch to Download directory\n" && exit 10
-# curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip" > /dev/null
-# unzip awscliv2.zip
-# sudo ./aws/install
-
-# # Enable minimize on click
-# gsettings set org.gnome.shell.extensions.dash-to-dock click-action 'minimize'
-
-
+echo "==============================================================="
+echo "                Initialization Complete!"
+echo "==============================================================="

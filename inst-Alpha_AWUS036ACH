@@ -2,63 +2,80 @@
 
 # ==============================================================================
 # Script Name    : inst-Alpha_AWUS036ACH
-# Description    : Installs RTL8812AU drivers using the morrownr stable branch
-# Generation Date: 2026-02-08
+# Description    : RTL8812AU install - Wget/Archive Bypass
+# Generation Date: 2026-02-09
 # ==============================================================================
 
-/**
- * @file This script automates the installation of the RTL8812AU driver.
- * Optimized for Ubuntu 25.04 and AMD Ryzen 7 5825U hardware.
- */
+# ##
+# @file This script automates the installation of the RTL8812AU driver.
+# Optimized for Lenovo IdeaPad Slim 3 (AMD Ryzen 7 5825U).
+# Uses wget for more reliable redirected downloads.
+# ##
 
-# Check if script is run as root (EUID 0 refers to the root user)
+# Check if script is run as root ($EUID 0 refers to the root user)
 if [ "$EUID" -ne 0 ]; then
-    echo "This script requires sudo privileges. Rerunning..."
+    echo "Elevating privileges..."
     sudo "$0" "$@"
     exit $?
 fi
 
-echo "--- Starting ALFA AWUS036ACH Driver Installation ---"
+echo "--- Starting ALFA AWUS036ACH Installation (Xubuntu 24.04) ---"
 
-# --- Step 1: Cleanup Previous Failures ---
-echo "Cleaning up any previous failed DKMS builds..."
-# Remove any existing registration of the 8812au module to prevent 'Already Exists' errors
+# --- Step 1: Cleanup ---
+echo "Cleaning stale driver registrations and temporary files..."
 dkms remove 8812au/5.6.4.2_35491.20191025 --all &>/dev/null
 rm -rf /usr/src/8812au-5.6.4.2_35491.20191025 &>/dev/null
+rm -rf /usr/src/rtl8812au-morrownr &>/dev/null
+rm -f /tmp/driver.zip
 
-# --- Step 2: Install Kernel Headers ---
-echo "Ensuring kernel headers are present for $(uname -r)..."
-if apt install -y "linux-headers-$(uname -r)" build-essential dkms git; then
-    echo "[PASS] System dependencies verified."
+# --- Step 2: Dependencies ---
+echo "Verifying build dependencies..."
+apt update && apt install -y linux-headers-$(uname -r) build-essential dkms iw wget unzip
+
+# --- Step 3: Direct Source Acquisition (Wget) ---
+FINAL_DEST="/usr/src/rtl8812au-morrownr"
+TMP_ZIP="/tmp/driver.zip"
+# Using the specific commit-based zip link is often more reliable than 'heads/main'
+URL="https://github.com/morrownr/8812au-20210629/archive/refs/heads/main.zip"
+
+echo "Downloading driver source via Wget..."
+if wget -q --show-progress "$URL" -O "$TMP_ZIP"; then
+    # Verify it is a valid zip file
+    if file "$TMP_ZIP" | grep -q "Zip archive"; then
+        echo "[PASS] Driver archive downloaded and verified."
+        unzip -q "$TMP_ZIP" -d /tmp/
+        # The folder inside the zip is usually '8812au-20210629-main'
+        mv /tmp/8812au-20210629-main "$FINAL_DEST"
+        rm "$TMP_ZIP"
+    else
+        echo "[FAIL] Downloaded file is not a valid zip archive."
+        exit 1
+    fi
 else
-    echo "[FAIL] Failed to install dependencies."
-    exit 1
-fi
-
-# --- Step 3: Clone Driver Repository (Public Access) ---
-SRC_DIR="/usr/src/rtl8812au-morrownr"
-if [ -d "$SRC_DIR" ]; then rm -rf "$SRC_DIR"; fi
-
-echo "Cloning RTL8812AU driver (Public GitHub)..."
-# Using the direct .git suffix to ensure Git handles it as a standard public repo
-if git clone --depth 1 https://github.com/morrownr/8812au-20210629.git "$SRC_DIR"; then
-    echo "[PASS] Repository cloned."
-else
-    echo "[FAIL] GitHub prompted for login or repository not found."
-    echo "Check your internet connection or if the URL is blocked."
+    echo "[FAIL] Wget download failed."
     exit 1
 fi
 
 # --- Step 4: Installation ---
-cd "$SRC_DIR" || exit
-echo "Starting driver compilation and installation..."
-# morrownr's install script is interactive but handles the heavy lifting
-# If you want it fully automated, we can use: sudo ./install-driver.sh NoPrompt
-if ./install-driver.sh; then
-    echo "[PASS] Driver installed successfully."
+cd "$FINAL_DEST" || exit
+echo "Compiling driver via DKMS..."
+
+# Ensure install script is executable
+chmod +x ./install-driver.sh
+
+# 'NoPrompt' runs the morrownr installer with default optimized settings
+if ./install-driver.sh NoPrompt; then
+    echo "[PASS] Driver successfully installed."
 else
-    echo "[FAIL] Installation failed."
+    echo "[FAIL] Compilation failed. Check 'dmesg' for kernel errors."
     exit 1
 fi
 
+# --- Step 5: Finalization ---
 echo "--- Process Complete ---"
+echo "Verifying interface..."
+if iw dev | grep -q "Interface"; then
+    echo "[PASS] Wireless interface detected."
+else
+    echo "[NOTE] Interface not detected. Please re-plug the Alpha adapter."
+fi
