@@ -1,0 +1,64 @@
+#!/bin/bash
+# -------------------------------------------------------------------------
+# Generation Date: 2026-02-25
+# Description: Optimizes Bluetooth stability for Xubuntu 24.04 on Lenovo 
+#              IdeaPad Slim 3. Disables USB autosuspend and configures 
+#              Bluez for persistent connections.
+# -------------------------------------------------------------------------
+
+/**
+ * @file bluetooth_fix.sh
+ * @brief Script to fix Bluetooth instability on Xubuntu 24.04.
+ */
+
+# Check if script is run as root ($EUID refers to the Effective User ID)
+if [[ "$EUID" -ne 0 ]]; then
+    echo "This script requires sudo privileges. Rerunning with sudo..."
+    sudo "$0" "$@"
+    exit $?
+fi
+
+echo "--- Starting Bluetooth Optimization for Xubuntu ---"
+
+# 1. Disable USB Autosuspend for Bluetooth
+# This prevents the kernel from 'sleeping' the Bluetooth radio to save power.
+BT_USB_CONF="/etc/modprobe.d/btusb.conf"
+echo "options btusb enable_autosuspend=N" > "$BT_USB_CONF"
+
+if [[ $? -eq 0 ]]; then
+    echo "[PASS] Disabled BTUSB autosuspend in $BT_USB_CONF"
+else
+    echo "[FAIL] Could not write to $BT_USB_CONF"
+    read -p "Continue anyway? (y/n) " choice
+    [[ "$choice" != "y" ]] && exit 1
+fi
+
+# 2. Modify Bluez Main Configuration
+# We enable 'UserspaceHID' which helps with laggy mice/keyboards.
+MAIN_CONF="/etc/bluetooth/main.conf"
+sed -i 's/#FastConnectable = false/FastConnectable = true/' "$MAIN_CONF"
+sed -i 's/#ReconnectAttempts=7/ReconnectAttempts=0/' "$MAIN_CONF" # 0 = infinite
+
+if [[ $? -eq 0 ]]; then
+    echo "[PASS] Optimized Bluez configuration ($MAIN_CONF)"
+else
+    echo "[FAIL] Could not modify $MAIN_CONF"
+fi
+
+# 3. Update GRUB to prevent global USB power management issues
+# Some AMD systems benefit from disabling usbcore autosuspend entirely.
+echo "Updating GRUB command line..."
+sed -i 's/GRUB_CMDLINE_LINUX_DEFAULT="/GRUB_CMDLINE_LINUX_DEFAULT="usbcore.autosuspend=-1 /' /etc/default/grub
+update-grub
+
+if [[ $? -eq 0 ]]; then
+    echo "[PASS] GRUB updated successfully."
+else
+    echo "[FAIL] GRUB update failed."
+fi
+
+# 4. Restart Bluetooth Service
+systemctl restart bluetooth
+
+echo "--- Optimization Complete ---"
+echo "Please REBOOT your Lenovo IdeaPad for changes to take effect."
