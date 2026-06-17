@@ -1,0 +1,73 @@
+#!/bin/bash
+
+# Generation Date: 2026-03-11
+# Target OS: Xubuntu 24.04 (Noble Numbat)
+# Target Hardware: Lenovo IdeaPad Slim 3 (Ryzen 7 5825U / Radeon Graphics)
+
+# /**
+#  * @file setup_amd_ai_v2.sh
+#  * @brief Automates ROCm 7.2 installation for Xubuntu 24.04.
+#  * @details Fixes meta-data read errors by using latest verified Noble repos.
+#  */
+
+check_sudo() {
+    # $EUID 0 check ensures root privileges for apt and system mods.
+    if [[ $EUID -ne 0 ]]; then
+        echo "Rerunning with sudo..."
+        exec sudo "$0" "$@"
+    fi
+}
+
+handle_error() {
+    echo -e "\n[!] ERROR: $1"
+    read -p "Continue anyway or Exit? [c/e]: " choice
+    [[ "$choice" == "e" ]] && exit 1
+}
+
+main() {
+    echo "--- Starting AMD AI Optimization (ROCm 7.2) ---"
+
+    # 1. Cleanup Corrupted Files
+    echo "[1/6] Cleaning up previous failed downloads..."
+    rm -f /tmp/amdgpu-install*.deb
+    apt clean
+
+    # 2. Install Prerequisites
+    echo "[2/6] Installing headers and dependencies..."
+    apt update
+    apt install -y wget "linux-headers-$(uname -r)" "linux-modules-extra-$(uname -r)" python3-setuptools python3-wheel
+    [[ $? -eq 0 ]] || handle_error "Failed to install kernel headers."
+
+    # 3. Download Latest ROCm 7.2 Installer for Noble
+    echo "[3/6] Fetching ROCm 7.2 installer for Ubuntu Noble..."
+    # Verified link for the 2026 stable release
+    wget -q https://repo.radeon.com/amdgpu-install/7.2/ubuntu/noble/amdgpu-install_7.2.70200-1_all.deb -O /tmp/amdgpu-install.deb
+    
+    echo "[3/6] Installing utility..."
+    apt install -y /tmp/amdgpu-install.deb
+    [[ $? -eq 0 ]] || handle_error "Installer installation failed. Check internet connection."
+
+    # 4. Install Compute Use Case
+    # --no-dkms: Essential for your 6.17+ kernel to prevent build failures.
+    echo "[4/6] Installing ROCm stack..."
+    amdgpu-install -y --usecase=rocm --no-dkms
+    [[ $? -eq 0 ]] || handle_error "ROCm stack installation failed."
+
+    # 5. Permissions and Overrides
+    echo "[5/6] Finalizing user groups and APU overrides..."
+    usermod -a -G render,video "$SUDO_USER"
+    
+    local bashrc="/home/$SUDO_USER/.bashrc"
+    if ! grep -q "HSA_OVERRIDE_GFX_VERSION" "$bashrc"; then
+        echo -e "\n# AMD AI Acceleration Override for Ryzen 5000 APU\nexport HSA_OVERRIDE_GFX_VERSION=9.0.0" >> "$bashrc"
+    fi
+
+    # 6. Install Monitoring
+    apt install -y nvtop
+
+    echo "--- Done! ---"
+    echo "Please REBOOT to apply the group permissions and GFX override."
+}
+
+check_sudo "$@"
+main

@@ -1,57 +1,100 @@
 #!/bin/bash
 
-# This script will grab keys from the user's home and  Downloads 
-# directories, put them into the ~/.ssh directory, and change 
-# their permissions to 400.
+# Generated: 2026-05-01
+# Description: Moves SSH keys to the original user's ~/.ssh and enforces permissions.
+# Environment: Optimized for Xubuntu 24.04 (6.17.0-14-generic).
 
-# $HOME/.ssh folder should have permission 700.
-# config and private/secret key files id_rsa_XXX should have 600.
-# known_hosts and public/shared key files id_rsa_XXX.public should have 644.
-
-sshDir="$USER/.ssh"
-backupDir="$sshDir/backup"
-
-sudo clear
-printf "          Locking down SSH keys\n"
-printf "==========================================\n"
-
-if [ ! -d "$sshDir" ]; then
-  mkdir -p "$sshDir"
-  printf "  - Created directory: ""$sshDir""\n"
+# --- Sudo Check and Environment Correction ---
+# $EUID check ensures script runs with root privileges.
+if [[ $EUID -ne 0 ]]; then
+    printf "Elevating to sudo...\n"
+    exec sudo "$0" "$@"
 fi
 
-if [ ! -d "$backupDir" ]; then
-  mkdir -p "$backupDir"
-  printf "  - Created directory: ""$backupDir""\n"
+# Detect the original user who called sudo
+# $SUDO_USER is an environment variable set by sudo.
+ORIGINAL_USER="${SUDO_USER:-$USER}"
+ORIGINAL_HOME=$(getent passwd "$ORIGINAL_USER" | cut -d: -f6)
+
+TARGET_SSH_DIR="$ORIGINAL_HOME/.ssh"
+BACKUP_DIR="$TARGET_SSH_DIR/backup"
+DOWNLOADS_DIR="$ORIGINAL_HOME/Downloads"
+
+/**
+ * @file ssh_fix.sh
+ * @brief Corrects home directory context for key migration under sudo.
+ */
+
+clear
+printf "          Hardening SSH Environment for User: %s\n" "$ORIGINAL_USER"
+printf "==========================================================\n"
+
+# Verify path integrity
+if [[ -z "$ORIGINAL_HOME" ]]; then
+    printf " [FAIL] Could not resolve home directory for %s.\n" "$ORIGINAL_USER"
+    exit 1
 fi
 
-
-# Copy SSH key files to the destination directory without overwriting any backup files
-shopt -s nullglob
-for key_file in *.{pub,ppk,key,pem,rsa}; do
-    if [ -f "$key_file" ]; then
-        # Check if the file already exists in the destination
-        if [ ! -e "$destination_directory/$key_file" ]; then
-            sudo cp "$key_file" "$destination_directory/"
-        else
-            echo "Skipped $key_file (already exists in $destination_directory/)"
-        fi
+# Ensure target directories exist
+for dir in "$TARGET_SSH_DIR" "$BACKUP_DIR"; do
+    if [[ ! -d "$dir" ]]; then
+        mkdir -p "$dir" && printf " [PASS] Created: %s\n" "$dir" || { printf " [FAIL] Failed to create %s\n"; exit 1; }
     fi
 done
 
-#TODO: add code to also copy files from the ~/Download directory in the same manner.
+/**
+ * Moves keys using non-destructive checks.
+ * @param src The source directory path.
+ */
+transfer_keys() {
+    local src="$1"
+    shopt -s nullglob
+    local patterns=("$src"/*.pub "$src"/*.ppk "$src"/*.key "$src"/*.pem "$src"/*.rsa)
+    
+    for key_path in "${patterns[@]}"; do
+        local filename
+        filename=$(basename "$key_path")
+        
+        if [[ ! -e "$TARGET_SSH_DIR/$filename" ]]; then
+            mv "$key_path" "$TARGET_SSH_DIR/" && \
+            printf " [PASS] Moved: %s\n" "$filename" || \
+            { printf " [FAIL] Error moving %s. Continue? [y/N] " "$filename"; read -r ans; [[ "$ans" != "y" ]] && exit 1; }
+        else
+            printf " [SKIP] %s already exists in target.\n" "$filename"
+        fi
+    done
+    shopt -u nullglob
+}
 
-printf "  - Moving SSH keys to ""$HOME/.ssh and locking down\n"
-KEYS=$(find "$HOME/Downloads/" -name "*.rsa" -or -name "*.pem" -or -name "*.pub")
-for key in $KEYS
-do
-    printf "  Moving: $key\n"    
-    sudo mv $key $HOME/.ssh/
+# Execute Transfers
+transfer_keys "$ORIGINAL_HOME"
+transfer_keys "$DOWNLOADS_DIR"
+
+# Permission Hardening
+printf " [INFO] Applying permission schema...\n"
+
+# 1. Ownership: Ensure files belong to the login user, not root.
+chown -R "$ORIGINAL_USER:$ORIGINAL_USER" "$TARGET_SSH_DIR"
+
+# 2. Directory: 700 (drwx------)
+chmod 700 "$TARGET_SSH_DIR"
+
+# 3. Specific File Rules
+for file in "$TARGET_SSH_DIR"/*; do
+    if [[ -f "$file" ]]; then
+        case "$file" in
+            *.pub)
+                chmod 644 "$file" # Public keys: rw-r--r--
+                ;;
+            *config | *known_hosts)
+                chmod 600 "$file" # Sensitive config: rw-------
+                ;;
+            *)
+                chmod 400 "$file" # Private keys: r--------
+                ;;
+        esac
+    fi
 done
-sudo chown $USER:$USER $HOME/.ssh/*
-sudo chmod 0400 $HOME/.ssh/*
 
-if [ - "$sshDir" ]; then
-  mkdir -p "$sshDir"
-  printf "  - Created directory: ""$sshDir""\a"
-fi
+printf "==========================================================\n"
+printf " Status: COMPLETE for /home/%s\n" "$ORIGINAL_USER"

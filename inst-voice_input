@@ -5,10 +5,15 @@ PROJECT_DIR="$HOME/voice-dictation-whisper"
 VENV_DIR="$PROJECT_DIR/venv"
 LOG_FILE="$PROJECT_DIR/install.log"
 PYTHON_SCRIPT_NAME="dictation_engine.py"
+WHISPER_MODEL_CACHE="$HOME/.cache/huggingface/hub"
+
+# --- Error Handling ---
+set -o pipefail
+trap 'echo "Script interrupted"; exit 130' INT TERM
 
 # --- Functions ---
 
-# Function to check for Ubuntu 24.04 and necessary utilities
+# Function to check for Xubuntu 24.04 and necessary utilities
 verify_compatibility() {
     echo "--- System Compatibility Check ---" | tee -a "$LOG_FILE"
     
@@ -19,8 +24,15 @@ verify_compatibility() {
         echo "⚠️ WARNING: This script is optimized for Ubuntu 24.04. It may work on other versions." | tee -a "$LOG_FILE"
     fi
 
-    # 2. Check for core utilities
-    REQUIRED_TOOLS="python3 python3-venv pip ffmpeg arecord"
+    # 2. Check for desktop environment (Xubuntu uses Xfce)
+    if [ -n "$DESKTOP_SESSION" ] && [ "$DESKTOP_SESSION" = "xfce" ]; then
+        echo "✅ Xfce desktop environment detected." | tee -a "$LOG_FILE"
+    else
+        echo "ℹ️ Info: Xfce desktop not detected. Script should still work." | tee -a "$LOG_FILE"
+    fi
+
+    # 3. Check for core utilities
+    REQUIRED_TOOLS="python3 python3-venv pip3 ffmpeg pactl"
     ALL_TOOLS_FOUND=true
     for tool in $REQUIRED_TOOLS; do
         if ! command -v "$tool" &> /dev/null; then
@@ -31,17 +43,32 @@ verify_compatibility() {
         fi
     done
 
+    # 4. Check user is in audio group (required for recording)
+    if ! groups "$USER" | grep -q "\baudio\b"; then
+        echo "⚠️ WARNING: User not in 'audio' group. You may need to run: sudo usermod -aG audio $USER" | tee -a "$LOG_FILE"
+        echo "   Then log out and back in for changes to take effect." | tee -a "$LOG_FILE"
+    else
+        echo "✅ User is in audio group." | tee -a "$LOG_FILE"
+    fi
+
     if [ "$ALL_TOOLS_FOUND" = true ]; then
         echo "Compatibility check passed. Proceeding with installation." | tee -a "$LOG_FILE"
     else
         echo "Installing missing system dependencies..." | tee -a "$LOG_FILE"
         # Installing core dependencies
         sudo apt update >> "$LOG_FILE" 2>&1
-        sudo apt install -y python3 python3-venv python3-pip ffmpeg alsa-utils >> "$LOG_FILE" 2>&1
+        sudo apt install -y python3 python3-venv python3-pip ffmpeg pulseaudio-utils xdotool xclip >> "$LOG_FILE" 2>&1
         if [ $? -ne 0 ]; then
             echo "🛑 Failed to install core system dependencies. Check $LOG_FILE for details."
             exit 1
         fi
+        
+        # Add user to audio group if not already present
+        if ! groups "$USER" | grep -q "\baudio\b"; then
+            sudo usermod -aG audio "$USER"
+            echo "User added to audio group. Please log out and back in." | tee -a "$LOG_FILE"
+        fi
+        
         echo "Core system dependencies installed." | tee -a "$LOG_FILE"
     fi
 }
@@ -52,14 +79,37 @@ install_stt_engine() {
     
     # Create project directory and virtual environment
     mkdir -p "$PROJECT_DIR"
-    python3 -m venv "$VENV_DIR"
-    source "$VENV_DIR/bin/activate"
+    mkdir -p "$WHISPER_MODEL_CACHE"
+    
+    cd "$PROJECT_DIR" || exit 1
+    
+    # Create and activate virtual environment
+    python3 -m venv "$VENV_DIR" || {
+        echo "🛑 Failed to create virtual environment."
+        exit 1
+    }
+    
+    # Source activation script and handle errors
+    if [ ! -f "$VENV_DIR/bin/activate" ]; then
+        echo "🛑 Virtual environment activation script not found."
+        exit 1
+    fi
+    
+    source "$VENV_DIR/bin/activate" || {
+        echo "🛑 Failed to activate virtual environment."
+        exit 1
+    }
+
+    # Upgrade pip first
+    echo "Upgrading pip..." | tee -a "$LOG_FILE"
+    pip install --upgrade pip setuptools wheel >> "$LOG_FILE" 2>&1
+    if [ $? -ne 0 ]; then
+        echo "⚠️ Warning: pip upgrade had issues, but continuing..." | tee -a "$LOG_FILE"
+    fi
 
     # Install Python packages
-    echo "Installing Python packages: Faster Whisper, PyAudio, NumPy, PyAutoGUI..." | tee -a "$LOG_FILE"
-    pip install --upgrade pip >> "$LOG_FILE" 2>&1
-    # Note: pyaudio requires system-level portaudio19-dev, but we will use arecord/subprocess for simplicity
-    pip install "faster-whisper" "numpy" "pynput" "pyautogui" >> "$LOG_FILE" 2>&1
+    echo "Installing Python packages: Faster Whisper, pynput, xdotool..." | tee -a "$LOG_FILE"
+    pip install "faster-whisper>=0.9.0" "numpy" "pynput>=1.7.0" >> "$LOG_FILE" 2>&1
     
     if [ $? -ne 0 ]; then
         echo "🛑 Failed to install Python dependencies. Check $LOG_FILE for details."
@@ -68,125 +118,217 @@ install_stt_engine() {
     fi
 
     deactivate
+    cd - > /dev/null || true
     echo "Python virtual environment and STT engine installed successfully." | tee -a "$LOG_FILE"
 }
 
 # Function to create the dictation Python script
 create_python_script() {
     echo -e "\n--- Creating Dictation Script ---" | tee -a "$LOG_FILE"
-    cat > "$PROJECT_DIR/$PYTHON_SCRIPT_NAME" << EOF
+    cat > "$PROJECT_DIR/$PYTHON_SCRIPT_NAME" << 'EOF'
 import os
+import sys
 import time
 import subprocess
+import signal
+import logging
+from pathlib import Path
 from pynput import keyboard
 from faster_whisper import WhisperModel
-import pyautogui
+
+# --- Logging Configuration ---
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(levelname)s - %(message)s'
+)
+logger = logging.getLogger(__name__)
 
 # --- Configuration ---
-MODEL_SIZE = "tiny.en"  # tiny.en for speed and decent accuracy. Use "base" or "small" for better results.
-TEMP_AUDIO_FILE = "/tmp/voice_input_temp.wav"
-HOTKEY_START_STOP = keyboard.Key.f12 # Choose a less common key like F12
+MODEL_SIZE = "tiny.en"  # tiny.en for speed, base/small for better accuracy
+TEMP_AUDIO_DIR = Path("/tmp/voice-input")
+TEMP_AUDIO_FILE = TEMP_AUDIO_DIR / "voice_input_temp.wav"
+HOTKEY_START_STOP = keyboard.Key.f12
+MODEL_CACHE = Path.home() / ".cache" / "huggingface" / "hub"
 
-# Initialize Whisper model
-print(f"Loading Whisper model: {MODEL_SIZE}. This may take a moment...")
-try:
-    # Use CPU by default, for GPU use device="cuda"
-    model = WhisperModel(MODEL_SIZE, device="cpu", compute_type="int8")
-    print("Whisper model loaded.")
-except Exception as e:
-    print(f"Error loading Whisper model: {e}")
-    exit(1)
+# Create temp directory
+TEMP_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
 
+# Global state
 is_recording = False
-arecord_process = None
+ffmpeg_process = None
+model = None
+listener = None
+
+def cleanup_audio_file():
+    """Remove temporary audio file if it exists."""
+    try:
+        if TEMP_AUDIO_FILE.exists():
+            TEMP_AUDIO_FILE.unlink()
+    except Exception as e:
+        logger.warning(f"Failed to remove temp file: {e}")
+
+def load_model():
+    """Load Whisper model with error handling."""
+    global model
+    try:
+        logger.info(f"Loading Whisper model: {MODEL_SIZE}. This may take a moment...")
+        # Use CPU by default, for GPU use device="cuda"
+        model = WhisperModel(MODEL_SIZE, device="cpu", compute_type="int8")
+        logger.info("✅ Whisper model loaded successfully.")
+        return True
+    except Exception as e:
+        logger.error(f"Failed to load Whisper model: {e}")
+        return False
 
 def start_recording():
-    global is_recording, arecord_process
+    """Start audio recording using ffmpeg."""
+    global is_recording, ffmpeg_process
     if is_recording:
         return
 
-    print("🎙️ Recording started... Release key to stop.")
+    logger.info("🎙️ Recording started... Release key to stop.")
     is_recording = True
     
-    # Use arecord to capture audio from the default microphone, in WAV format
-    # -f S16_LE (16-bit signed, little-endian), -r 16000 (16kHz sample rate), -c 1 (mono)
-    command = [
-        'arecord',
-        '-D', 'default',
-        '-f', 'S16_LE',
-        '-r', '16000',
-        '-c', '1',
-        '-t', 'wav',
-        TEMP_AUDIO_FILE
-    ]
-    arecord_process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        # Use ffmpeg to capture audio from default PulseAudio source
+        command = [
+            'ffmpeg',
+            '-f', 'pulse',          # PulseAudio input
+            '-i', 'default',        # Default input device
+            '-ar', '16000',         # 16kHz sample rate
+            '-ac', '1',             # Mono
+            '-t', '300',            # Max 5 minutes
+            '-loglevel', 'quiet',   # Suppress ffmpeg output
+            '-y',                   # Overwrite file
+            str(TEMP_AUDIO_FILE)
+        ]
+        
+        # Fallback to ALSA if PulseAudio fails
+        try:
+            ffmpeg_process = subprocess.Popen(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE
+            )
+        except Exception:
+            logger.warning("PulseAudio not available, trying ALSA...")
+            command = [
+                'ffmpeg',
+                '-f', 'alsa',
+                '-i', 'default',
+                '-ar', '16000',
+                '-ac', '1',
+                '-t', '300',
+                '-loglevel', 'quiet',
+                '-y',
+                str(TEMP_AUDIO_FILE)
+            ]
+            ffmpeg_process = subprocess.Popen(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE
+            )
+    except Exception as e:
+        logger.error(f"Failed to start recording: {e}")
+        is_recording = False
 
 def stop_recording_and_transcribe():
-    global is_recording, arecord_process
+    """Stop recording and transcribe the audio."""
+    global is_recording, ffmpeg_process
     if not is_recording:
         return
 
-    print("🔴 Recording stopped. Transcribing...")
+    logger.info("🔴 Recording stopped. Transcribing...")
     is_recording = False
     
-    # Terminate arecord process
-    if arecord_process:
-        arecord_process.terminate()
-        arecord_process.wait()
-        arecord_process = None
+    # Terminate ffmpeg process
+    if ffmpeg_process:
+        try:
+            ffmpeg_process.terminate()
+            ffmpeg_process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            ffmpeg_process.kill()
+            ffmpeg_process.wait()
+        ffmpeg_process = None
 
-    if not os.path.exists(TEMP_AUDIO_FILE) or os.path.getsize(TEMP_AUDIO_FILE) == 0:
-        print("No audio recorded or file is empty.")
+    # Check if file exists and has content
+    if not TEMP_AUDIO_FILE.exists() or TEMP_AUDIO_FILE.stat().st_size == 0:
+        logger.warning("No audio recorded or file is empty.")
+        cleanup_audio_file()
         return
 
     try:
         # Transcribe the audio file
-        segments, info = model.transcribe(TEMP_AUDIO_FILE, beam_size=5)
+        segments, info = model.transcribe(str(TEMP_AUDIO_FILE), beam_size=5)
         text = " ".join(segment.text for segment in segments).strip()
         
         # Clean up the audio file
-        os.remove(TEMP_AUDIO_FILE)
+        cleanup_audio_file()
 
         if text:
-            print(f"Text: \"{text}\"")
-            # Simulate typing the text
-            pyautogui.write(text, interval=0.01)
+            logger.info(f"✅ Transcribed: \"{text}\"")
+            # Type the text using xdotool (better compatibility with special characters)
+            try:
+                subprocess.run(['xdotool', 'type', '--', text], check=True)
+                logger.info("Text typed successfully.")
+            except FileNotFoundError:
+                logger.error("xdotool not found. Install with: sudo apt install xdotool")
+            except subprocess.CalledProcessError as e:
+                logger.error(f"Failed to type text with xdotool: {e}")
         else:
-            print("Transcription failed or resulted in empty text.")
+            logger.warning("Transcription resulted in empty text.")
 
     except Exception as e:
-        print(f"An error occurred during transcription: {e}")
-        # Ensure audio file is deleted on error
-        if os.path.exists(TEMP_AUDIO_FILE):
-             os.remove(TEMP_AUDIO_FILE)
-
+        logger.error(f"Transcription error: {e}")
+        cleanup_audio_file()
 
 def on_press(key):
+    """Handle key press events."""
     try:
         if key == HOTKEY_START_STOP:
-            # Start recording on key press
             start_recording()
     except AttributeError:
         pass
 
 def on_release(key):
+    """Handle key release events."""
     if key == HOTKEY_START_STOP:
-        # Stop recording and transcribe on key release
         stop_recording_and_transcribe()
     elif key == keyboard.Key.esc:
-        # Stop listener on ESC key
+        logger.info("ESC pressed. Exiting...")
         return False
 
-# --- Main Listener Loop ---
-print(f"--- Voice Dictation Ready ---")
-print(f"Press and HOLD {HOTKEY_START_STOP.name.upper()} to start recording, RELEASE to stop and transcribe.")
-print(f"Press ESC to exit.")
-try:
-    with keyboard.Listener(on_press=on_press, on_release=on_release) as listener:
-        listener.join()
-except Exception as e:
-    print(f"Keyboard listener error: {e}")
+def signal_handler(sig, frame):
+    """Handle Ctrl+C gracefully."""
+    logger.info("Interrupt signal received. Cleaning up...")
+    cleanup_audio_file()
+    if ffmpeg_process:
+        ffmpeg_process.terminate()
+    sys.exit(0)
 
+# --- Main Execution ---
+if __name__ == "__main__":
+    signal.signal(signal.SIGINT, signal_handler)
+    signal.signal(signal.SIGTERM, signal_handler)
+    
+    if not load_model():
+        sys.exit(1)
+    
+    logger.info("=" * 50)
+    logger.info("Voice Dictation Ready")
+    logger.info("=" * 50)
+    logger.info(f"Hotkey: Press and HOLD F12 to record, RELEASE to transcribe")
+    logger.info("Exit: Press ESC")
+    logger.info("=" * 50)
+    
+    try:
+        with keyboard.Listener(on_press=on_press, on_release=on_release) as listener:
+            listener.join()
+    except Exception as e:
+        logger.error(f"Keyboard listener error: {e}")
+        sys.exit(1)
+    finally:
+        cleanup_audio_file()
 EOF
     chmod +x "$PROJECT_DIR/$PYTHON_SCRIPT_NAME"
     echo "Python script created at $PROJECT_DIR/$PYTHON_SCRIPT_NAME" | tee -a "$LOG_FILE"
@@ -199,11 +341,29 @@ verify_compatibility
 install_stt_engine
 create_python_script
 
+# --- Main Execution ---
+echo "Starting voice input installation for Ubuntu 24.04..." > "$LOG_FILE" 2>&1
+
+verify_compatibility
+install_stt_engine
+create_python_script
+
 echo -e "\n--- Installation Complete ---" | tee -a "$LOG_FILE"
-echo "To use the voice dictation:"
-echo "1. Open a new terminal."
-echo "2. Run the command: source $VENV_DIR/bin/activate"
-echo "3. Run the script: python3 $PROJECT_DIR/$PYTHON_SCRIPT_NAME"
-echo "4. Press and HOLD the F12 key to record, then RELEASE it to stop and type the text."
-echo "5. Press ESC in the terminal to exit the script."
-echo -e "\nNOTE: For the best results, ensure your microphone is configured correctly in Ubuntu's settings."
+echo "" | tee -a "$LOG_FILE"
+echo "To use the voice dictation:" | tee -a "$LOG_FILE"
+echo "  1. Log out and back in if you were added to the audio group (run 'groups' to verify)" | tee -a "$LOG_FILE"
+echo "  2. Open a new terminal" | tee -a "$LOG_FILE"
+echo "  3. Activate virtual environment:" | tee -a "$LOG_FILE"
+echo "     source $VENV_DIR/bin/activate" | tee -a "$LOG_FILE"
+echo "  4. Run the script:" | tee -a "$LOG_FILE"
+echo "     python3 $PROJECT_DIR/$PYTHON_SCRIPT_NAME" | tee -a "$LOG_FILE"
+echo "  5. Press and HOLD F12 to record, RELEASE to transcribe and type" | tee -a "$LOG_FILE"
+echo "  6. Press ESC to exit the script" | tee -a "$LOG_FILE"
+echo "" | tee -a "$LOG_FILE"
+echo "Troubleshooting:" | tee -a "$LOG_FILE"
+echo "  - If audio recording fails: Check 'pactl list sources' to see available devices" | tee -a "$LOG_FILE"
+echo "  - If text input fails: Ensure xdotool is installed (sudo apt install xdotool)" | tee -a "$LOG_FILE"
+echo "  - For better accuracy: Replace MODEL_SIZE='tiny.en' with 'base' or 'small' in the Python script" | tee -a "$LOG_FILE"
+echo "  - Check logs: tail -f $LOG_FILE" | tee -a "$LOG_FILE"
+echo "" | tee -a "$LOG_FILE"
+echo "Installation log saved to: $LOG_FILE" | tee -a "$LOG_FILE"
