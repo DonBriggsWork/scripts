@@ -1,0 +1,145 @@
+#!/bin/bash
+# ==============================================================================
+# Script Name : purge_local_ai.sh
+# Description : Completely uninstalls and purges Ollama, Open WebUI, Docker
+#               containers, models, venvs, and local configuration traces.
+# Created Date: 2026-07-16
+# OS Target   : Xubuntu 25.04 (Optimized for Lenovo IdeaPad Slim 3 15ABR8)
+# ==============================================================================
+
+# Ensure the script exits immediately if a pipeline returns a non-zero status,
+# unless explicitly handled.
+set -o pipefail
+
+# ------------------------------------------------------------------------------
+# @fn check_root_and_re_execute
+# @brief Verifies if the script is executed with root (sudo) privileges.
+#        If not, attempts to safely re-run itself using sudo.
+# ------------------------------------------------------------------------------
+check_root_and_re_execute() {
+    # $EUID refers to the Effective User ID of the current process. 
+    # An EUID of 0 indicates root privileges.
+    if [[ "${EUID}" -ne 0 ]]; then
+        echo "[!] This script requires root permissions to purge services. Elevating..."
+        exec sudo "$0" "$@"
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# @fn verify_step
+# @brief Evaluates the success of the last executed command.
+#        On failure, prompts the user to either abort or skip to the next step.
+# @param $1 - Description of the completed step.
+# @param $2 - Return status of the step ($?).
+# ------------------------------------------------------------------------------
+verify_step() {
+    local step_desc="$1"
+    local status="$2"
+    
+    if [[ "${status}" -eq 0 ]]; then
+        echo "[PASS] Completed: ${step_desc}"
+    else
+        echo "[FAIL] Failed: ${step_desc}"
+        read -p "Would you like to continue anyway? (y/N): " choice
+        case "${choice}" in
+            [yY][eE][sS]|[yY])
+                echo "[*] Continuing cleanup process..."
+                ;;
+            *)
+                echo "[!] Aborting execution."
+                exit 1
+                ;;
+        esac
+    fi
+}
+
+# Ensure root privileges before performing cleanup actions
+check_root_and_re_execute "$@"
+
+echo "======================================================================"
+echo "      BEGINNING COMPLETE PURGE OF LOCAL AI ENVIRONMENT & SERVICES"
+echo "======================================================================"
+
+# 1. Stop and remove Docker containers running Ollama or Open WebUI
+echo "[*] Cleaning up Docker configurations..."
+if command -v docker >/dev/null 2>&1; then
+    docker ps -a --format '{{.Names}}' | grep -E "ollama|open-webui" | while read -r container; do
+        docker stop "${container}" && docker rm "${container}"
+    done
+    verify_step "Stopped and removed local AI Docker containers" "$?"
+    
+    # Remove volumes to completely wipe local model cache and database states
+    docker volume rm ollama open-webui 2>/dev/null
+    verify_step "Purged associated Docker volumes" "$?"
+else
+    echo "[-] Docker not found. Skipping Docker containers cleanup."
+fi
+
+# 2. Stop and disable local Systemd Ollama service
+echo "[*] Disabling systemd Ollama service..."
+if systemctl list-unit-files | grep -q "ollama.service"; then
+    systemctl stop ollama
+    systemctl disable ollama
+    rm -f /etc/systemd/system/ollama.service
+    systemctl daemon-reload
+    verify_step "Removed systemd ollama.service configuration" "$?"
+else
+    echo "[-] Ollama systemd service not found."
+fi
+
+# 3. Delete Ollama binaries and system groups/users
+echo "[*] Removing Ollama binaries and system users..."
+rm -f /usr/local/bin/ollama /usr/bin/ollama
+verify_step "Ollama binaries deleted" "$?"
+
+if id -u ollama >/dev/null 2>&1; then
+    userdel ollama
+    groupdel ollama 2>/dev/null
+    verify_step "Removed system user 'ollama'" "$?"
+fi
+
+# 4. Clean up file paths, models, environment files, and local UI caches
+echo "[*] Purging absolute system directories and user directories..."
+
+# Delete system wide directories
+rm -rf /usr/share/ollama
+rm -rf /usr/lib/ollama
+rm -rf /etc/ollama
+verify_step "Purged system-wide Ollama directories" "$?"
+
+# Delete directories inside home directories of users (including local models)
+# This removes directories like ~/.ollama and ~/.cache/open-webui
+for user_dir in /home/* /root; do
+    if [[ -d "${user_dir}" ]]; then
+        rm -rf "${user_dir}/.ollama"
+        rm -rf "${user_dir}/.cache/open-webui"
+        rm -rf "${user_dir}/open-webui"
+        rm -rf "${user_dir}/ollama"
+    fi
+done
+verify_step "Purged local model folders and Open WebUI caches across all users" "$?"
+
+# 5. Clean up environment variables in profiles
+echo "[*] Cleaning up profile environment variable entries..."
+for profile in /etc/profile /etc/bash.bashrc /home/*/.bashrc /home/*/.profile /root/.bashrc; do
+    if [[ -f "${profile}" ]]; then
+        # Remove environment variables that set up OLLAMA_HOST, OLLAMA_MODELS, etc.
+        sed -i '/OLLAMA_/d' "${profile}"
+        sed -i '/OPEN_WEBUI_/d' "${profile}"
+    fi
+done
+verify_step "Cleaned system and user bash profile environmental paths" "$?"
+
+# 6. Purge python virtual environments that may host Open WebUI
+echo "[*] Searching and purging residual Python virtual environments..."
+# Typical directories where venvs are created
+for venv_path in /home/*/open-webui-venv /home/*/.venv; do
+    if [[ -d "${venv_path}" ]]; then
+        rm -rf "${venv_path}"
+    fi
+done
+verify_step "Deleted potential Python virtual environments" "$?"
+
+echo "======================================================================"
+echo "                       PURGE PROCESS COMPLETE"
+echo "======================================================================"
