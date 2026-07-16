@@ -1,0 +1,203 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# Script Name: ai
+# Description: Control utility for local AI services (Ollama and Open WebUI).
+#              Manages service states, virtual environments, and resource cleanup.
+# OS Target:   Xubuntu (Lenovo IdeaPad Slim 3 15ABR8 optimized)
+# Created:     2026-07-16
+# ==============================================================================
+
+# --- System & Environment Variables ---
+# $HOME: Refers to the current user's home directory path.
+# $USER: Refers to the username of the current active shell session.
+# LOCAL_AI_DIR: Path to the isolated Python 3.11 virtual environment for Open WebUI.
+LOCAL_AI_DIR="${HOME}/local-ai"
+VENV_ACTIVATE="${LOCAL_AI_DIR}/ai-env/bin/activate"
+
+# --- Status Codes ---
+PASS=0
+FAIL=1
+
+# ==============================================================================
+# Helper Functions
+# ==============================================================================
+
+#*
+# * Prints a formatted error message and asks the user if they want to proceed or exit.
+# * @param {string} $1 - The failure message to display.
+# *
+handle_failure() {
+    local message="$1"
+    echo -e "\n\e[1;31m[ERROR]\e[0m ${message}"
+    read -r -p "Do you want to continue anyway? (y/N): " response
+    case "$response" in
+        [yY][eE][sS]|[yY])
+            echo -e "\e[1;33m[WARN]\e[0m Continuing execution as requested..."
+            ;;
+        *)
+            echo -e "\e[1;31m[FATAL]\e[0m Aborting execution."
+            exit "${FAIL}"
+            ;;
+    esac
+}
+
+#*
+# * Checks if the background Ollama service is currently active.
+# * @returns {int} 0 if running, 1 if stopped.
+# *
+is_ollama_running() {
+    systemctl is-active --quiet ollama
+    return $?
+}
+
+#*
+# * Checks if the native Open WebUI background process is running.
+# * @returns {int} 0 if running, 1 if stopped.
+# *
+is_webui_running() {
+    pgrep -f "open-webui serve" > /dev/null 2>&1
+    return $?
+}
+
+# ==============================================================================
+# Core Action Functions
+# ==============================================================================
+
+#*
+# * Displays the live status of both the Ollama engine and Open WebUI interface.
+# *
+ai_status() {
+    echo -e "=================================================="
+    echo -e "               LOCAL AI SYSTEM STATUS             "
+    echo -e "=================================================="
+
+    # Check Ollama
+    if is_ollama_running; then
+        echo -e "Ollama Engine:     \e[1;32mACTIVE (Running)\e[0m"
+    else
+        echo -e "Ollama Engine:     \e[1;31mINACTIVE (Stopped)\e[0m"
+    fi
+
+    # Check Open WebUI
+    if is_webui_running; then
+        local webui_pid
+        webui_pid=$(pgrep -f "open-webui serve")
+        echo -e "Open WebUI:        \e[1;32mACTIVE (Running on PID ${webui_pid})\e[0m"
+        echo -e "Access URL:        \e[1;36mhttp://localhost:8080\e[0m"
+    else
+        echo -e "Open WebUI:        \e[1;31mINACTIVE (Stopped)\e[0m"
+    fi
+    echo -e "=================================================="
+}
+
+#*
+# * Starts Ollama and launches Open WebUI as a detached background process.
+# *
+ai_start() {
+    echo "Starting local AI System..."
+
+    # 1. Start Ollama Service
+    if is_ollama_running; then
+        echo -e "[\e[1;32mPASS\e[0m] Ollama is already running."
+    else
+        echo "Starting Ollama systemd service..."
+        sudo systemctl start ollama
+        if [ $? -eq 0 ]; then
+            echo -e "[\e[1;32mPASS\e[0m] Ollama service started successfully."
+        else
+            handle_failure "Failed to start Ollama systemd service."
+        fi
+    fi
+
+    # 2. Start Open WebUI
+    if is_webui_running; then
+        echo -e "[\e[1;32mPASS\e[0m] Open WebUI is already running."
+    else
+        if [ ! -f "${VENV_ACTIVATE}" ]; then
+            handle_failure "Virtual environment not found at ${VENV_ACTIVATE}."
+        fi
+
+        echo "Launching Open WebUI in the background..."
+        # Activate and start native service, sending logs to a local file
+        (
+            source "${VENV_ACTIVATE}"
+            nohup open-webui serve > "${LOCAL_AI_DIR}/open-webui.log" 2>&1 &
+        )
+        
+        # Give it a second to initialize the PID
+        sleep 2
+
+        if is_webui_running; then
+            echo -e "[\e[1;32mPASS\e[0m] Open WebUI started successfully."
+            echo -e "Navigate to: \e[1;36mhttp://localhost:8080\e[0m"
+        else
+            handle_failure "Open WebUI failed to start. Check logs at ${LOCAL_AI_DIR}/open-webui.log."
+        fi
+    fi
+}
+
+#*
+# * Stops both services, kills Open WebUI, and cleans up active memory/resources.
+# *
+ai_stop() {
+    echo "Stopping local AI System and deallocating system memory..."
+
+    # 1. Kill Open WebUI processes
+    if is_webui_running; then
+        echo "Stopping Open WebUI..."
+        pkill -f "open-webui serve"
+        sleep 1
+        if ! is_webui_running; then
+            echo -e "[\e[1;32mPASS\e[0m] Open WebUI stopped and resource memory freed."
+        else
+            handle_failure "Failed to cleanly stop Open WebUI. Attempting hard kill..."
+            pkill -9 -f "open-webui serve"
+        fi
+    else
+        echo -e "[\e[1;33mINFO\e[0m] Open WebUI is already stopped."
+    fi
+
+    # 2. Stop Ollama Engine to reclaim GPU/RAM
+    if is_ollama_running; then
+        echo "Unloading Ollama models and stopping daemon..."
+        sudo systemctl stop ollama
+        if [ $? -eq 0 ]; then
+            echo -e "[\e[1;32mPASS\e[0m] Ollama service stopped. CPU/GPU RAM fully reclaimed."
+        else
+            handle_failure "Failed to stop Ollama systemd service."
+        fi
+    else
+        echo -e "[\e[1;33mINFO\e[0m] Ollama service is already stopped."
+    fi
+}
+
+# ==============================================================================
+# Execution Logic (Input Processing)
+# ==============================================================================
+
+# Parse command line arguments. Default to 'status' if none provided.
+ACTION="${1:-status}"
+
+case "${ACTION}" in
+    start)
+        ai_start
+        ;;
+    stop)
+        ai_stop
+        ;;
+    restart)
+        ai_stop
+        echo "---------------------------------------"
+        ai_start
+        ;;
+    status)
+        ai_status
+        ;;
+    *)
+        echo -e "\e[1;31mError:\e[0m Invalid argument '${ACTION}'."
+        echo "Usage: $0 {start|stop|restart|status}"
+        exit "${FAIL}"
+        ;;
+esac
+
+exit "${PASS}"
