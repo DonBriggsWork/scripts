@@ -1,15 +1,19 @@
 #!/bin/bash
 # ==============================================================================
-# Script Name : purge_local_ai.sh
-# Description : Completely uninstalls and purges Ollama, Open WebUI, Docker
-#               containers, models, venvs, and local configuration traces.
-# Created Date: 2026-07-16
-# OS Target   : Xubuntu 25.04 (Optimized for Lenovo IdeaPad Slim 3 15ABR8)
+# Script Name : total_purge.sh
+# Description : Thoroughly removes Ollama, Apache2 web server, custom web directories,
+#               downloaded AI models, local environment variables, user group alterations,
+#               and associated cache files.
+# Generation  : 2026-07-16
+# OS Target   : Xubuntu 25.04 (Lenovo IdeaPad Slim 3 15ABR8)
 # ==============================================================================
 
-# Ensure the script exits immediately if a pipeline returns a non-zero status,
-# unless explicitly handled.
+# Exit immediately if a pipeline returns a non-zero status.
 set -o pipefail
+
+# Define variables for target user (adjust if your primary user is different)
+TARGET_USER="dbriggs"
+TARGET_HOME="/home/${TARGET_USER}"
 
 # ------------------------------------------------------------------------------
 # @fn check_root_and_re_execute
@@ -17,8 +21,7 @@ set -o pipefail
 #        If not, attempts to safely re-run itself using sudo.
 # ------------------------------------------------------------------------------
 check_root_and_re_execute() {
-    # $EUID refers to the Effective User ID of the current process. 
-    # An EUID of 0 indicates root privileges.
+    # $EUID refers to the Effective User ID of the current process.
     if [[ "${EUID}" -ne 0 ]]; then
         echo "[!] This script requires root permissions to purge services. Elevating..."
         exec sudo "$0" "$@"
@@ -37,109 +40,117 @@ verify_step() {
     local status="$2"
     
     if [[ "${status}" -eq 0 ]]; then
-        echo "[PASS] Completed: ${step_desc}"
+        echo "[PASS] ${step_desc}"
     else
-        echo "[FAIL] Failed: ${step_desc}"
+        echo "[FAIL] ${step_desc}"
         read -p "Would you like to continue anyway? (y/N): " choice
         case "${choice}" in
             [yY][eE][sS]|[yY])
-                echo "[*] Continuing cleanup process..."
+                echo "[*] Continuing purge process..."
                 ;;
             *)
-                echo "[!] Aborting execution."
+                echo "[!] Aborted by user."
                 exit 1
                 ;;
         esac
     fi
 }
 
-# Ensure root privileges before performing cleanup actions
+# Ensure root privileges
 check_root_and_re_execute "$@"
 
 echo "======================================================================"
-echo "      BEGINNING COMPLETE PURGE OF LOCAL AI ENVIRONMENT & SERVICES"
+echo "          BEGINNING FULL SYSTEM PURGE & RESET"
 echo "======================================================================"
 
-# 1. Stop and remove Docker containers running Ollama or Open WebUI
-echo "[*] Cleaning up Docker configurations..."
-if command -v docker >/dev/null 2>&1; then
-    docker ps -a --format '{{.Names}}' | grep -E "ollama|open-webui" | while read -r container; do
-        docker stop "${container}" && docker rm "${container}"
-    done
-    verify_step "Stopped and removed local AI Docker containers" "$?"
-    
-    # Remove volumes to completely wipe local model cache and database states
-    docker volume rm ollama open-webui 2>/dev/null
-    verify_step "Purged associated Docker volumes" "$?"
-else
-    echo "[-] Docker not found. Skipping Docker containers cleanup."
-fi
+# 1. Stop and Disable Ollama & Apache2 Services
+echo "[*] Stopping local AI and web services..."
+systemctl stop ollama 2>/dev/null
+systemctl disable ollama 2>/dev/null
+rm -f /etc/systemd/system/ollama.service
+verify_step "Stopped and removed Ollama systemd service" "$?"
 
-# 2. Stop and disable local Systemd Ollama service
-echo "[*] Disabling systemd Ollama service..."
-if systemctl list-unit-files | grep -q "ollama.service"; then
-    systemctl stop ollama
-    systemctl disable ollama
-    rm -f /etc/systemd/system/ollama.service
-    systemctl daemon-reload
-    verify_step "Removed systemd ollama.service configuration" "$?"
-else
-    echo "[-] Ollama systemd service not found."
-fi
+systemctl stop apache2 2>/dev/null
+systemctl disable apache2 2>/dev/null
+verify_step "Stopped and disabled Apache2 web server" "$?"
 
-# 3. Delete Ollama binaries and system groups/users
-echo "[*] Removing Ollama binaries and system users..."
-rm -f /usr/local/bin/ollama /usr/bin/ollama
-verify_step "Ollama binaries deleted" "$?"
+systemctl daemon-reload
 
-if id -u ollama >/dev/null 2>&1; then
-    userdel ollama
-    groupdel ollama 2>/dev/null
-    verify_step "Removed system user 'ollama'" "$?"
-fi
+# 2. Uninstall Packages (vulkan-tools, apache2, and dependencies)
+echo "[*] Uninstalling Apache2, Vulkan utilities, and associated dependencies..."
+apt-get purge -y apache2 apache2-utils apache2-bin apache2-data vulkan-tools
+apt-get autoremove --purge -y
+verify_step "Purged Apache2 and Vulkan packages" "$?"
 
-# 4. Clean up file paths, models, environment files, and local UI caches
-echo "[*] Purging absolute system directories and user directories..."
+# 3. Delete Web Pages, Local Models, and Downloaded Files
+echo "[*] Deleting downloaded models, web assets, and temporary files..."
 
-# Delete system wide directories
+# Remove Apache's default and custom web root directories (this deletes the custom Obama page)
+rm -rf /var/www/html
+rm -rf /etc/apache2
+verify_step "Removed web server configuration and pages" "$?"
+
+# Delete system-wide Ollama installation binary, libraries, and system-level models
+rm -f /usr/local/bin/ollama
 rm -rf /usr/share/ollama
 rm -rf /usr/lib/ollama
-rm -rf /etc/ollama
-verify_step "Purged system-wide Ollama directories" "$?"
+rm -rf /usr/local/lib/ollama
+verify_step "Purged system-level Ollama binaries and assets" "$?"
 
-# Delete directories inside home directories of users (including local models)
-# This removes directories like ~/.ollama and ~/.cache/open-webui
-for user_dir in /home/* /root; do
-    if [[ -d "${user_dir}" ]]; then
-        rm -rf "${user_dir}/.ollama"
-        rm -rf "${user_dir}/.cache/open-webui"
-        rm -rf "${user_dir}/open-webui"
-        rm -rf "${user_dir}/ollama"
-    fi
-done
-verify_step "Purged local model folders and Open WebUI caches across all users" "$?"
+# Delete Ollama system user and group
+id -u ollama >/dev/null 2>&1 && userdel -r ollama
+getent group ollama >/dev/null 2>&1 && groupdel ollama
+verify_step "Removed ollama system user and group" "$?"
 
-# 5. Clean up environment variables in profiles
-echo "[*] Cleaning up profile environment variable entries..."
-for profile in /etc/profile /etc/bash.bashrc /home/*/.bashrc /home/*/.profile /root/.bashrc; do
+# Delete user-level local models, web UI configurations, and Python Virtual Environments
+if [[ -d "${TARGET_HOME}" ]]; then
+    echo "[*] Cleaning up user directories in ${TARGET_HOME}..."
+    rm -rf "${TARGET_HOME}/.ollama"
+    rm -rf "${TARGET_HOME}/.cache/ollama"
+    rm -rf "${TARGET_HOME}/open-webui"
+    rm -rf "${TARGET_HOME}/local-ai-env"
+    rm -rf "${TARGET_HOME}/.cache/pip"
+    rm -rf "${TARGET_HOME}/.cache/huggingface"
+    verify_step "Cleaned up user-level models, python environments, and caches" "$?"
+fi
+
+# 4. Revert User-Group Modifications
+echo "[*] Reverting user group permissions..."
+if id -u "${TARGET_USER}" >/dev/null 2>&1; then
+    gpasswd -d "${TARGET_USER}" video 2>/dev/null
+    gpasswd -d "${TARGET_USER}" render 2>/dev/null
+    verify_step "Removed ${TARGET_USER} from hardware access groups" "$?"
+fi
+
+# 5. Scrub Shell Profile Variables
+echo "[*] Scrubbing profile environment modifications..."
+for profile in /etc/profile /etc/bash.bashrc "${TARGET_HOME}/.bashrc" "${TARGET_HOME}/.profile" /root/.bashrc; do
     if [[ -f "${profile}" ]]; then
-        # Remove environment variables that set up OLLAMA_HOST, OLLAMA_MODELS, etc.
         sed -i '/OLLAMA_/d' "${profile}"
-        sed -i '/OPEN_WEBUI_/d' "${profile}"
+        sed -i '/GGML_VK_/d' "${profile}"
+        sed -i '/AMD_VULKAN_/d' "${profile}"
+        sed -i '/HSA_OVERRIDE_/d' "${profile}"
+        sed -i '/MESA_VK_/d' "${profile}"
     fi
 done
-verify_step "Cleaned system and user bash profile environmental paths" "$?"
+verify_step "Removed environment variables from profiles" "$?"
 
-# 6. Purge python virtual environments that may host Open WebUI
-echo "[*] Searching and purging residual Python virtual environments..."
-# Typical directories where venvs are created
-for venv_path in /home/*/open-webui-venv /home/*/.venv; do
-    if [[ -d "${venv_path}" ]]; then
-        rm -rf "${venv_path}"
+# 6. Repository Maintenance (Cleanup NordVPN duplicates and refresh package cache)
+echo "[*] Cleaning up package manager repository source lists..."
+if [[ -f "/etc/apt/sources.list.d/nordvpn-app.list" ]]; then
+    rm -f /etc/apt/sources.list.d/nordvpn-app.list
+fi
+sources_file="/etc/apt/sources.list.d/nordvpn-app.sources"
+if [[ -f "${sources_file}" ]]; then
+    if ! grep -q "Signed-By:" "${sources_file}"; then
+        echo "Signed-By: /usr/share/keyrings/nordvpn-keyring.gpg" >> "${sources_file}"
     fi
-done
-verify_step "Deleted potential Python virtual environments" "$?"
+fi
+apt-get update >/dev/null
+verify_step "Cleaned up and refreshed APT package databases" "$?"
 
 echo "======================================================================"
-echo "                       PURGE PROCESS COMPLETE"
+echo "          PURGE COMPLETE: SYSTEM HAS BEEN RESTORED"
 echo "======================================================================"
+echo "[!] Please reboot your system now to clean up remaining run-time"
+echo "    environment variables and clear any bound ports."
