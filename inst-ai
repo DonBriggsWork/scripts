@@ -1,0 +1,81 @@
+#!/bin/bash
+# Enable strict error handling
+set -euo pipefail
+
+echo "===================================================="
+echo "    STARTING STABLE LOCAL AI INSTALLATION (AMD GPU) "
+echo "===================================================="
+
+# 1. Add stable Python PPA and update package lists
+echo "[1/7] Updating system repositories..."
+sudo add-apt-repository ppa:deadsnakes/ppa -y
+sudo apt-get update
+
+# 2. Install native system dependencies (No Snaps, No Docker)
+echo "[2/7] Installing system dependencies..."
+sudo apt-get install -y \
+  python3.11 \
+  python3.11-venv \
+  python3.11-dev \
+  git \
+  build-essential \
+  curl \
+  ffmpeg \
+  netcat-openbsd \
+  libvulkan1 \
+  vulkan-tools \
+  mesa-vulkan-drivers \
+  radeontop
+
+# 3. Configure GPU group permissions for your user
+echo "[3/7] Setting up GPU access permissions..."
+sudo usermod -aG video,render "$USER"
+
+# 4. Install Ollama natively
+echo "[4/7] Installing Ollama..."
+curl -fsSL https://ollama.com/install.sh | sh
+
+# 5. FORCEFULLY prevent Ollama from ever starting on boot
+echo "[5/7] Disabling and masking Ollama boot service..."
+sudo systemctl stop ollama || true
+sudo systemctl disable ollama || true
+sudo systemctl mask ollama || true  # Masking prevents other system services from waking it up
+
+# 6. Create sandboxed Python 3.11 Virtual Environment for Open WebUI
+echo "[6/7] Setting up Open WebUI sandbox..."
+rm -rf "$HOME/ai-env"
+python3.11 -m venv "$HOME/ai-env"
+source "$HOME/ai-env/bin/activate"
+
+# Upgrade pip and install Open WebUI natively
+pip install --upgrade pip setuptools wheel
+pip install open-webui
+
+# 7. Pull low-VRAM optimized models
+echo "[7/7] Downloading lightweight 2GB-VRAM models..."
+# Run a temporary user-space instance of Ollama to fetch models
+export OLLAMA_VULKAN=1
+export OLLAMA_IGPU_ENABLE=1
+export GGML_VK_VISIBLE_DEVICES=0
+
+ollama serve > /dev/null 2>&1 &
+TEMP_OLLAMA_PID=$!
+
+echo "Waiting for local Ollama engine to spin up..."
+until curl -s http://127.0.0.1:11434/api/tags > /dev/null; do
+    sleep 1
+done
+
+echo "Downloading Llama 3.2 (1B) (~1.3 GB)..."
+ollama pull llama3.2:1b
+echo "Downloading Qwen 2.5 (1.5B) (~1.6 GB)..."
+ollama pull qwen2.5:1.5b
+
+# Shutdown temporary instance
+kill -9 "$TEMP_OLLAMA_PID" || true
+
+echo "===================================================="
+echo "          INSTALLATION SUCCESSFULLY COMPLETED!      "
+echo "===================================================="
+echo " Please REBOOT your laptop now to apply GPU permissions."
+echo "===================================================="
