@@ -1,203 +1,190 @@
-#!/usr/bin/env bash
-# ==============================================================================
-# Script Name: ai
-# Description: Control utility for local AI services (Ollama and Open WebUI).
-#              Manages service states, virtual environments, and resource cleanup.
-# OS Target:   Xubuntu (Lenovo IdeaPad Slim 3 15ABR8 optimized)
-# Created:     2026-07-16
-# ==============================================================================
+#!/bin/bash
+# Local AI Control Center - Ultra Low VRAM (Colorized & High-Detail Diagnostics)
 
-# --- System & Environment Variables ---
-# $HOME: Refers to the current user's home directory path.
-# $USER: Refers to the username of the current active shell session.
-# LOCAL_AI_DIR: Path to the isolated Python 3.11 virtual environment for Open WebUI.
-LOCAL_AI_DIR="${HOME}/local-ai"
-VENV_ACTIVATE="${LOCAL_AI_DIR}/ai-env/bin/activate"
+# Color variables
+GREEN='\033[1;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[1;34m'
+RED='\033[1;31m'
+NC='\033[0m' # No Color
 
-# --- Status Codes ---
-PASS=0
-FAIL=1
+# Environment Variables & Paths
+AI_ENV_DIR="$HOME/ai-env"
+OLLAMA_LOG_DIR="$HOME/.ollama"
+OLLAMA_LOG="$OLLAMA_LOG_DIR/ollama.log"
+WEBUI_LOG="$OLLAMA_LOG_DIR/webui.log"
 
-# ==============================================================================
-# Helper Functions
-# ==============================================================================
+# AMD iGPU & Vulkan Optimizations
+export OLLAMA_VULKAN=1
+export OLLAMA_IGPU_ENABLE=1
+export GGML_VK_VISIBLE_DEVICES=0
+export HSA_OVERRIDE_GFX_VERSION=9.0.0
 
-#*
-# * Prints a formatted error message and asks the user if they want to proceed or exit.
-# * @param {string} $1 - The failure message to display.
-# *
-handle_failure() {
-    local message="$1"
-    echo -e "\n\e[1;31m[ERROR]\e[0m ${message}"
-    read -r -p "Do you want to continue anyway? (y/N): " response
-    case "$response" in
-        [yY][eE][sS]|[yY])
-            echo -e "\e[1;33m[WARN]\e[0m Continuing execution as requested..."
-            ;;
-        *)
-            echo -e "\e[1;31m[FATAL]\e[0m Aborting execution."
-            exit "${FAIL}"
-            ;;
-    esac
-}
+# VRAM-saving tweaks
+export OLLAMA_NUM_PARALLEL=1       
+export OLLAMA_FLASH_ATTENTION=1    
 
-#*
-# * Checks if the background Ollama service is currently active.
-# * @returns {int} 0 if running, 1 if stopped.
-# *
-is_ollama_running() {
-    systemctl is-active --quiet ollama
-    return $?
-}
+# Open WebUI RAM-saving tweaks
+export ENABLE_RAG=False            
+export ENABLE_DIGITAL_MANIFOLD=False
+export WEBUI_AUTH=False            
 
-#*
-# * Checks if the native Open WebUI background process is running.
-# * @returns {int} 0 if running, 1 if stopped.
-# *
-is_webui_running() {
-    pgrep -f "open-webui serve" > /dev/null 2>&1
-    return $?
-}
+# Ensure log directory exists
+mkdir -p "$OLLAMA_LOG_DIR"
 
-# ==============================================================================
-# Core Action Functions
-# ==============================================================================
+start_services() {
+    echo -e "${BLUE}====================================================${NC}"
+    echo -e "${BLUE}            STARTING LOCAL AI ENVIRONMENT           ${NC}"
+    echo -e "${BLUE}====================================================${NC}"
 
-#*
-# * Displays the live status of both the Ollama engine and Open WebUI interface.
-# *
-ai_status() {
-    echo -e "=================================================="
-    echo -e "               LOCAL AI SYSTEM STATUS             "
-    echo -e "=================================================="
-
-    # Check Ollama
-    if is_ollama_running; then
-        echo -e "Ollama Engine:     \e[1;32mACTIVE (Running)\e[0m"
-    else
-        echo -e "Ollama Engine:     \e[1;31mINACTIVE (Stopped)\e[0m"
-    fi
-
-    # Check Open WebUI
-    if is_webui_running; then
-        local webui_pid
-        webui_pid=$(pgrep -f "open-webui serve")
-        echo -e "Open WebUI:        \e[1;32mACTIVE (Running on PID ${webui_pid})\e[0m"
-        echo -e "Access URL:        \e[1;36mhttp://localhost:8080\e[0m"
-    else
-        echo -e "Open WebUI:        \e[1;31mINACTIVE (Stopped)\e[0m"
-    fi
-    echo -e "=================================================="
-}
-
-#*
-# * Starts Ollama and launches Open WebUI as a detached background process.
-# *
-ai_start() {
-    echo "Starting local AI System..."
-
-    # 1. Start Ollama Service
-    if is_ollama_running; then
-        echo -e "[\e[1;32mPASS\e[0m] Ollama is already running."
-    else
-        echo "Starting Ollama systemd service..."
-        sudo systemctl start ollama
-        if [ $? -eq 0 ]; then
-            echo -e "[\e[1;32mPASS\e[0m] Ollama service started successfully."
-        else
-            handle_failure "Failed to start Ollama systemd service."
-        fi
-    fi
-
-    # 2. Start Open WebUI
-    if is_webui_running; then
-        echo -e "[\e[1;32mPASS\e[0m] Open WebUI is already running."
-    else
-        if [ ! -f "${VENV_ACTIVATE}" ]; then
-            handle_failure "Virtual environment not found at ${VENV_ACTIVATE}."
-        fi
-
-        echo "Launching Open WebUI in the background..."
-        # Activate and start native service, sending logs to a local file
-        (
-            source "${VENV_ACTIVATE}"
-            nohup open-webui serve > "${LOCAL_AI_DIR}/open-webui.log" 2>&1 &
-        )
-        
-        # Give it a second to initialize the PID
-        sleep 2
-
-        if is_webui_running; then
-            echo -e "[\e[1;32mPASS\e[0m] Open WebUI started successfully."
-            echo -e "Navigate to: \e[1;36mhttp://localhost:8080\e[0m"
-        else
-            handle_failure "Open WebUI failed to start. Check logs at ${LOCAL_AI_DIR}/open-webui.log."
-        fi
-    fi
-}
-
-#*
-# * Stops both services, kills Open WebUI, and cleans up active memory/resources.
-# *
-ai_stop() {
-    echo "Stopping local AI System and deallocating system memory..."
-
-    # 1. Kill Open WebUI processes
-    if is_webui_running; then
-        echo "Stopping Open WebUI..."
-        pkill -f "open-webui serve"
-        sleep 1
-        if ! is_webui_running; then
-            echo -e "[\e[1;32mPASS\e[0m] Open WebUI stopped and resource memory freed."
-        else
-            handle_failure "Failed to cleanly stop Open WebUI. Attempting hard kill..."
-            pkill -9 -f "open-webui serve"
-        fi
-    else
-        echo -e "[\e[1;33mINFO\e[0m] Open WebUI is already stopped."
-    fi
-
-    # 2. Stop Ollama Engine to reclaim GPU/RAM
-    if is_ollama_running; then
-        echo "Unloading Ollama models and stopping daemon..."
+    # Ensure systemd service is not active/blocking ports
+    if systemctl is-active --quiet ollama; then
+        echo -e "${YELLOW}[i] Stopping systemd Ollama conflict...${NC}"
         sudo systemctl stop ollama
-        if [ $? -eq 0 ]; then
-            echo -e "[\e[1;32mPASS\e[0m] Ollama service stopped. CPU/GPU RAM fully reclaimed."
-        else
-            handle_failure "Failed to stop Ollama systemd service."
-        fi
-    else
-        echo -e "[\e[1;33mINFO\e[0m] Ollama service is already stopped."
     fi
+
+    # 1. Start Ollama in User Space
+    if pgrep -x "ollama" > /dev/null; then
+        echo -e "${GREEN}[✓] Ollama is already running.${NC}"
+    else
+        echo -e "${YELLOW}[i] Launching Ollama on AMD Radeon iGPU...${NC}"
+        ollama serve > "$OLLAMA_LOG" 2>&1 &
+        
+        # Port checking loop
+        until curl -s http://127.0.0.1:11434/api/tags > /dev/null; do
+            sleep 0.5
+        done
+        echo -e "${GREEN}[✓] Ollama engine ready.${NC}"
+    fi
+
+    # 2. Start Open WebUI inside the Sandbox Virtual Env
+    if pgrep -f "open-webui serve" > /dev/null; then
+        echo -e "${GREEN}[✓] Open WebUI is already running.${NC}"
+    else
+        echo -e "${YELLOW}[i] Launching Open WebUI (RAM Optimized)...${NC}"
+        source "$AI_ENV_DIR/bin/activate"
+        open-webui serve > "$WEBUI_LOG" 2>&1 &
+        
+        # Web UI interface checking loop
+        until curl -s http://127.0.0.1:8080 > /dev/null; do
+            sleep 0.5
+        done
+        echo -e "${GREEN}[✓] Open WebUI engine ready.${NC}"
+    fi
+
+    echo -e "${BLUE}----------------------------------------------------${NC}"
+    echo -e " ${GREEN}Local AI is up! Open:${NC} http://localhost:8080"
+    echo -e "${BLUE}----------------------------------------------------${NC}"
 }
 
-# ==============================================================================
-# Execution Logic (Input Processing)
-# ==============================================================================
+stop_services() {
+    echo -e "${RED}====================================================${NC}"
+    echo -e "${RED}     PURGING SERVICES & FREEING VRAM / RAM          ${NC}"
+    echo -e "${RED}====================================================${NC}"
 
-# Parse command line arguments. Default to 'status' if none provided.
-ACTION="${1:-status}"
+    # 1. Stop Open WebUI
+    echo -e "${YELLOW}[i] Stopping Open WebUI webserver...${NC}"
+    pkill -15 -f "open-webui serve" || true
+    sleep 1
+    pkill -9 -f "open-webui serve" || true
+    pkill -9 -f "uvicorn" || true
 
-case "${ACTION}" in
+    # 2. Stop Ollama & Model Runners
+    echo -e "${YELLOW}[i] Stopping Ollama & flushing VRAM models...${NC}"
+    pkill -15 -x "ollama" || true
+    sleep 1
+    pkill -9 -x "ollama" || true
+    pkill -9 -f "ollama runner" || true
+
+    # 3. Clean up virtual environment processes
+    pkill -9 -f "ai-env" || true
+
+    # 4. Flush Linux memory pages (if running as root/sudo)
+    if [ "$EUID" -eq 0 ]; then
+        echo -e "${YELLOW}[i] Flushing system Cache Tables...${NC}"
+        sync && echo 3 > /proc/sys/vm/drop_caches
+    else
+        echo -e "${YELLOW}[i] Run with 'sudo ai stop' if you want to flush OS cache tables.${NC}"
+    fi
+
+    echo -e "${GREEN}[✓] All AI services terminated. VRAM and System RAM cleared!${NC}"
+    echo -e "${RED}====================================================${NC}"
+}
+
+status_services() {
+    echo -e "${BLUE}====================================================${NC}"
+    echo -e "${BLUE}             LOCAL AI DIAGNOSTICS                  ${NC}"
+    echo -e "${BLUE}====================================================${NC}"
+
+    if pgrep -x "ollama" > /dev/null; then
+        echo -e "Ollama (GPU Engine):      ${GREEN}RUNNING${NC}"
+    else
+        echo -e "Ollama (GPU Engine):      ${RED}STOPPED${NC}"
+    fi
+
+    if pgrep -f "open-webui serve" > /dev/null; then
+        echo -e "Open WebUI (Web Host):    ${GREEN}RUNNING (http://localhost:8080)${NC}"
+    else
+        echo -e "Open WebUI (Web Host):    ${RED}STOPPED${NC}"
+    fi
+
+    echo -e "${BLUE}----------------------------------------------------${NC}"
+    echo -e "${BLUE}                 ACTIVE GPU MODELS                  ${NC}"
+    echo -e "${BLUE}----------------------------------------------------${NC}"
+    if pgrep -x "ollama" > /dev/null; then
+        # Print basic running status
+        ollama ps
+        
+        # Pull exact model layer details from Ollama local API endpoint to show GPU split
+        echo -e "${BLUE}----------------------------------------------------${NC}"
+        echo -e "${BLUE}             VRAM LAYER DISTRIBUTION                ${NC}"
+        echo -e "${BLUE}----------------------------------------------------${NC}"
+        
+        # Query local Ollama API
+        API_RESPONSE=$(curl -s http://127.0.0.1:11434/api/ps)
+        
+        # Parse running models if any exist
+        if [[ -n "$API_RESPONSE" && "$API_RESPONSE" != '{"models":[]}' ]]; then
+            # Format and display the breakdown
+            echo "$API_RESPONSE" | grep -o '"name":"[^"]*"' | sed 's/"name":"//;s/"//' | while read -r model_name; do
+                echo -e "Model Name: ${GREEN}$model_name${NC}"
+                
+                # Retrieve runtime log output to inspect the exact loaded layer split
+                # This scans the tail of the log for the most recent layer assignments
+                if [ -f "$OLLAMA_LOG" ]; then
+                    LAYERS_INFO=$(grep -E "Vulkan|dynamic_fallback|layer" "$OLLAMA_LOG" | tail -n 15 || true)
+                    if [[ -n "$LAYERS_INFO" ]]; then
+                        echo -e "${YELLOW}[i] Memory offloading detail:${NC}"
+                        echo "$LAYERS_INFO" | grep -E "split|layer|vram|system|Vulkan" || echo "Processing entirely on Vulkan GPU."
+                    fi
+                fi
+            done
+        else
+            echo "No models are currently held active in memory."
+        fi
+    else
+        echo -e "${RED}Ollama offline. No models loaded into VRAM.${NC}"
+    fi
+    echo -e "${BLUE}====================================================${NC}"
+}
+
+case "${1:-}" in
     start)
-        ai_start
+        start_services
         ;;
     stop)
-        ai_stop
+        stop_services
         ;;
     restart)
-        ai_stop
-        echo "---------------------------------------"
-        ai_start
+        stop_services
+        sleep 1
+        start_services
         ;;
     status)
-        ai_status
+        status_services
         ;;
     *)
-        echo -e "\e[1;31mError:\e[0m Invalid argument '${ACTION}'."
-        echo "Usage: $0 {start|stop|restart|status}"
-        exit "${FAIL}"
+        echo "Usage: ai {start|stop|restart|status}"
+        exit 1
         ;;
 esac
-
-exit "${PASS}"
