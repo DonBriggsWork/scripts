@@ -1,6 +1,0 @@
-#!/bin/bash
-
-clear
-printf "Network Up\n"
-sudo systemctl start wpa_supplicant
-sudo systemctl start NetworkManager

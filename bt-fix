@@ -7,7 +7,7 @@
 # -------------------------------------------------------------------------
 
 /**
- * @file bluetooth_fix.sh
+ * @file bt_fix.sh
  * @brief Script to fix Bluetooth instability on Xubuntu 24.04.
  */
 

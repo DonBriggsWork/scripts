@@ -2,7 +2,7 @@
 
 # ==============================================================================
 # /**
-#  * @file kvm_setup.sh
+#  * @file inst-kvm
 #  * @description Installs and configures KVM, Libvirt, and Cloud-Init utilities 
 #  * optimized for AMD systems on Xubuntu 24.04.
 #  * @requires sudo/root privileges
